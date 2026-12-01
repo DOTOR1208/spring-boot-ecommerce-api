@@ -156,4 +156,29 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().get("operationType").asText()).isEqualTo("FAILURE");
     }
+
+    @Test
+    @DisplayName("SQL Injection protection: search payload is neutralized by parameterized JPA query")
+    void publicSearchProducts_SqlInjectionPayload_ReturnsEmptySafeResult() {
+        String adminToken = createAdminAndGetToken("admin_catalog_sqli");
+        HttpHeaders headers = createAuthHeaders(adminToken);
+        ProductRequestDto product = ProductRequestDto.builder()
+                .name("Safe Product Item")
+                .itemCode(7006)
+                .stock(5)
+                .price(99.0)
+                .build();
+        restTemplate.postForEntity("/api/products", new HttpEntity<>(product, headers), JsonNode.class);
+
+        ResponseEntity<JsonNode> response = restTemplate.getForEntity(
+                "/api/products/search?name={payload}",
+                JsonNode.class,
+                "' OR '1'='1"
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().get("operationType").asText()).isEqualTo("SUCCESS");
+        assertThat(response.getBody().get("data").get("content")).isEmpty();
+    }
 }
