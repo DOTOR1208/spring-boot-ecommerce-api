@@ -29,7 +29,7 @@ A RESTful backend service for an e-commerce platform built with Spring Boot 3, S
 
 ---
 
-## Testing Suite (188 Tests)
+## Testing Suite (192 Tests)
 
 The test suite follows the Testing Pyramid methodology, covering database slice queries, domain services, security filter lifecycle, web controllers, and containerized integration flows.
 
@@ -37,10 +37,10 @@ The test suite follows the Testing Pyramid methodology, covering database slice 
 | :--- | :--- | :--- | :---: | :---: |
 | **Repository Slice Tests** | Custom derived queries, entity mapping, soft-delete filtering, pagination | Spring Data JPA, H2, AssertJ | **50** | Passed |
 | **Service Unit Tests** | Business rules, stock checks, cart calculations, exception propagation | JUnit 5, Mockito | **63** | Passed |
-| **Security & Utility Tests** | HMAC-SHA512 signing, expiration handling, signature tampering, BCrypt hashing | JJWT 0.12.6, Spring Security Crypto | **21** | Passed |
+| **Security & Utility Tests** | HMAC-SHA signing, expiration, CORS, HTTP security headers, BCrypt hashing | JJWT 0.12.6, Spring Security, MockMvc | **24** | Passed |
 | **Controller Slice Tests** | HTTP payload binding, `@Valid` constraints, status codes, `@PreAuthorize` | `@WebMvcTest`, MockMvc | **39** | Passed |
-| **Full Integration Tests** | End-to-end user journeys against MySQL 8.0 (Auth, Catalog, Cart, Checkout) | `@SpringBootTest`, Testcontainers | **15** | Passed |
-| **TOTAL** | **Full Project Test Suite** | | **188** | **Passed** |
+| **Full Integration Tests** | End-to-end journeys & SQLi safety against MySQL 8.0 (Auth, Catalog, Cart, Checkout) | `@SpringBootTest`, Testcontainers | **16** | Passed |
+| **TOTAL** | **Full Project Test Suite** | | **192** | **Passed** |
 
 ### Testcontainers Singleton Container Pattern
 Integration tests share a single container lifecycle to minimize startup overhead:
@@ -50,7 +50,7 @@ Integration tests share a single container lifecycle to minimize startup overhea
 
 ### Test Execution Commands
 ```powershell
-# Run all 188 tests
+# Run all 192 tests
 .\mvnw.cmd test
 
 # Run only Full Integration tests
@@ -68,16 +68,22 @@ Integration tests share a single container lifecycle to minimize startup overhea
 ## Core Engineering & Security Features
 
 ### 1. Stateless Authentication & Role-Based Access Control (RBAC)
-- Stateless authentication using JWT signed with HMAC-SHA512.
+- Stateless authentication using JWT signed with HMAC-SHA.
 - Role-based authorization enforced via method-level annotations (`@PreAuthorize("hasRole('ADMIN')")`) and URL security matchers.
 - Public read access for product catalog endpoints without requiring authentication.
 
 ### 2. Anti-IDOR Authorization
-- Enforces strict resource ownership verification on order endpoints (`/api/orders/{id}`).
+- Enforces strict resource ownership verification on order endpoints (`/api/orders/{orderId}`).
 - Regular users cannot inspect or access orders belonging to other accounts.
 - Administrators retain elevated privileges to inspect all orders for auditing.
 
-### 3. Atomic Checkout & Inventory Validation
+### 3. HTTP Security Hardening (CORS, Headers, CSRF & SQLi)
+- **CORS Policy**: Explicit `CorsConfigurationSource` restricting browser origins, HTTP methods, and headers via the `CORS_ALLOWED_ORIGINS` environment variable (no hardcoded origins in source code).
+- **HTTP Security Headers**: Enforces `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` for XSS and Clickjacking defense-in-depth.
+- **CSRF Architecture**: Intentionally disabled for this stateless REST API because authentication uses `Authorization: Bearer <JWT>` headers rather than browser session cookies.
+- **SQL Injection Protection**: All database access uses parameterized Spring Data JPA derived queries (Hibernate `PreparedStatement`), verified by integration tests with SQL injection payloads.
+
+### 4. Atomic Checkout & Inventory Validation
 The checkout workflow executes within a single `@Transactional` method (`OrderServiceImpl.checkout`):
 - **Stock Check**: Validates requested cart quantities against live inventory.
 - **Stock Decrement**: Deducts product stock in the database.
@@ -85,14 +91,14 @@ The checkout workflow executes within a single `@Transactional` method (`OrderSe
 - **Cart Cleanup**: Flushes active cart items upon order completion.
 - **Rollback Guarantee**: In case of insufficient stock or system errors, the transaction rolls back completely—no partial records are created.
 
-### 4. DTO-First Architecture with MapStruct
+### 5. DTO-First Architecture with MapStruct
 - Prevents entity leakage and circular reference serialization issues.
 - MapStruct generates type-safe object mappers at compile time, eliminating reflection overhead.
 
-### 5. Soft Delete & Relational Integrity
+### 6. Soft Delete & Relational Integrity
 - Primary domain entities (`User`, `Product`) utilize soft deletion (`deleted = true`) to prevent foreign key violations in completed order histories.
 
-### 6. Standardized Response Envelope
+### 7. Standardized Response Envelope
 All controller endpoints return a standardized envelope for consistency across consumers:
 - Success: `SuccessResponse<T>` with optional pagination metadata.
 - Error: `ErrorResponse` handled via `@RestControllerAdvice` (`GlobalExceptionHandler`).
@@ -239,6 +245,12 @@ src/
 - Docker Desktop (for Docker Compose and Testcontainers)
 - MySQL 8.0+ (if running without Docker)
 
+### Environment Configuration
+Copy `.env.example` to `.env` (or export the required variables in your shell/IDE):
+- `SPRING_DATASOURCE_PASSWORD`: MySQL database password
+- `JWT_SECRET`: Base64-encoded HMAC-SHA signing key
+- `CORS_ALLOWED_ORIGINS`: Comma-separated allowed frontend origins (e.g., `http://localhost:3000,http://localhost:5173`)
+
 ### Option 1: Docker Compose (Multi-Stage Build — Recommended)
 ```powershell
 # Build and start all services
@@ -248,7 +260,7 @@ docker compose up --build -d
 docker compose ps
 
 # View application logs
-docker compose logs -f app
+docker compose logs -f ecommerce-api
 
 # Stop containers
 docker compose down
