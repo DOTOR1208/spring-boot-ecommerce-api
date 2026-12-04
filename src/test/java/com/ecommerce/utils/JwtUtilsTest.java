@@ -139,4 +139,25 @@ class JwtUtilsTest {
 
         assertThrows(JwtException.class, () -> jwtUtils.validateToken(tamperedToken, userDetails));
     }
+
+    @Test
+    @DisplayName("extractJti - Should extract non-blank unique JTI claim")
+    void extractJti_ReturnsNonBlankUuid() {
+        String token = jwtUtils.generateToken(userDetails);
+
+        String jti = jwtUtils.extractJti(token);
+
+        assertNotNull(jti);
+        assertFalse(jti.isBlank());
+    }
+
+    @Test
+    @DisplayName("getRemainingExpirationMillis - Should return positive remaining TTL for valid token")
+    void getRemainingExpirationMillis_ValidToken_ReturnsPositiveTtl() {
+        String token = jwtUtils.generateToken(userDetails);
+
+        long remaining = jwtUtils.getRemainingExpirationMillis(token);
+
+        assertTrue(remaining > 0);
+    }
 }

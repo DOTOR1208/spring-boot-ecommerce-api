@@ -30,6 +30,7 @@ import com.ecommerce.dto.response.UserResponseDto;
 import com.ecommerce.exception.UserAlreadyExistException;
 import com.ecommerce.handler.GlobalExceptionHandler;
 import com.ecommerce.service.AuthService;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -52,6 +53,9 @@ class AuthControllerTest {
 
     @MockitoBean
     private UserDetailsService userDetailsService;
+
+    @MockitoBean
+    private TokenBlacklistService tokenBlacklistService;
 
     @Test
     @DisplayName("POST /api/auth/signup - When valid request, returns 200 OK with UserResponseDto")
@@ -197,5 +201,17 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.operationType").value("FAILURE"))
                 .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
                 .andExpect(jsonPath("$.message").value("Invalid username or password"));
+    }
+
+    @Test
+    @DisplayName("POST /api/auth/logout - Delegates Authorization header to AuthService and returns 200 OK")
+    void logout_Success() throws Exception {
+        mockMvc.perform(post("/api/auth/logout")
+                        .header("Authorization", "Bearer valid.jwt.token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.operationType").value("SUCCESS"))
+                .andExpect(jsonPath("$.data").value("Logged out successfully"));
+
+        verify(authService).logout("Bearer valid.jwt.token");
     }
 }

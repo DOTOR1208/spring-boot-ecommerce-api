@@ -3,6 +3,7 @@ package com.ecommerce.utils;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Function;
 
 import javax.crypto.SecretKey;
@@ -34,6 +35,7 @@ public class JwtUtils {
 
         return Jwts.builder()
                 .claims(claims)
+                .id(UUID.randomUUID().toString())
                 .subject(user.getUsername())
                 .claim("roles", user.getRoles().stream().map(Role::getName).toList())
                 .issuedAt(new Date())
@@ -53,6 +55,15 @@ public class JwtUtils {
 
     public Date extractExpiration(String token) {
         return extractClaim(token, Claims::getExpiration);
+    }
+
+    public String extractJti(String token) {
+        return extractClaim(token, Claims::getId);
+    }
+
+    public long getRemainingExpirationMillis(String token) {
+        Date expiration = extractExpiration(token);
+        return Math.max(0L, expiration.getTime() - System.currentTimeMillis());
     }
 
     public <T> T extractClaim(String token, Function<Claims, T> claimsResolver) {

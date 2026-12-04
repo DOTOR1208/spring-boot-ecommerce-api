@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.ecommerce.controller.ProductController;
 import com.ecommerce.handler.GlobalExceptionHandler;
 import com.ecommerce.service.ProductService;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
 @WebMvcTest(ProductController.class)
@@ -47,6 +48,9 @@ class SecurityHeadersAndCorsTest {
 
     @MockitoBean
     private UserDetailsService userDetailsService;
+
+    @MockitoBean
+    private TokenBlacklistService tokenBlacklistService;
 
     @Test
     @DisplayName("CORS preflight from allowed origin returns 200 and Access-Control-Allow-Origin")

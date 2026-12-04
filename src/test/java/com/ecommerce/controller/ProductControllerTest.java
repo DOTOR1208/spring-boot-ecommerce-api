@@ -38,6 +38,7 @@ import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.handler.GlobalExceptionHandler;
 import com.ecommerce.service.ProductService;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -58,6 +59,9 @@ class ProductControllerTest {
 
     @MockitoBean
     private JwtUtils jwtUtils;
+
+    @MockitoBean
+    private TokenBlacklistService tokenBlacklistService;
 
     @MockitoBean
     private UserDetailsService userDetailsService;

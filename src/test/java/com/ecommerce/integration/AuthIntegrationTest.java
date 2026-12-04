@@ -184,4 +184,52 @@ class AuthIntegrationTest extends BaseIntegrationTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
+
+    @Test
+    @DisplayName("Logout blacklists JWT in Redis and rejects subsequent requests with 401 Unauthorized")
+    void logout_ValidBearerToken_BlacklistsTokenInRedisAndRejectsReuse() {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Frank Castle")
+                .userName("frank_logout")
+                .email("frank_logout@example.com")
+                .password("Punisher123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("frank_logout")
+                .password("Punisher123!")
+                .build();
+        ResponseEntity<JsonNode> signInResponse = restTemplate.postForEntity(
+                "/api/auth/signin",
+                signInRequest,
+                JsonNode.class
+        );
+        String jwtToken = signInResponse.getBody().get("data").get("token").asText();
+        HttpEntity<Void> authEntity = new HttpEntity<>(createAuthHeaders(jwtToken));
+
+        ResponseEntity<JsonNode> profileBeforeLogout = restTemplate.exchange(
+                "/api/users/me",
+                HttpMethod.GET,
+                authEntity,
+                JsonNode.class
+        );
+        assertThat(profileBeforeLogout.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<JsonNode> logoutResponse = restTemplate.exchange(
+                "/api/auth/logout",
+                HttpMethod.POST,
+                authEntity,
+                JsonNode.class
+        );
+        assertThat(logoutResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<JsonNode> profileAfterLogout = restTemplate.exchange(
+                "/api/users/me",
+                HttpMethod.GET,
+                authEntity,
+                JsonNode.class
+        );
+        assertThat(profileAfterLogout.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
 }

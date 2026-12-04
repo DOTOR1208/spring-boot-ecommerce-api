@@ -32,6 +32,7 @@ import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
 import com.ecommerce.security.CustomUserDetails;
 import com.ecommerce.service.OrderService;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.service.UserService;
 import com.ecommerce.utils.JwtUtils;
 
@@ -54,6 +55,9 @@ class OrderControllerTest {
 
     @MockitoBean
     private UserDetailsService userDetailsService;
+
+    @MockitoBean
+    private TokenBlacklistService tokenBlacklistService;
 
     private User sampleUser;
     private CustomUserDetails customUserDetails;

@@ -1,7 +1,9 @@
 package com.ecommerce.controller;
 
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -34,5 +36,13 @@ public class AuthController {
     public SuccessResponse<SignInResponse> signIn(@Valid @RequestBody final SignInRequest request) {
         log.info("Received sign-in request for username: {}", request.getUserName());
         return SuccessResponse.of(this.authService.signIn(request));
+    }
+
+    @PostMapping("/logout")
+    public SuccessResponse<String> logout(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) final String authorizationHeader) {
+        log.info("Received logout request");
+        this.authService.logout(authorizationHeader);
+        return SuccessResponse.of("Logged out successfully");
     }
 }

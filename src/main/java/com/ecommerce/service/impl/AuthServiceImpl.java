@@ -9,6 +9,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import com.ecommerce.constant.SecurityRole;
 import com.ecommerce.dto.request.SignInRequest;
@@ -24,6 +25,7 @@ import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
 import com.ecommerce.service.AuthService;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
 import lombok.RequiredArgsConstructor;
@@ -40,6 +42,7 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final UserMapper userMapper;
+    private final TokenBlacklistService tokenBlacklistService;
 
     @Override
     public SignInResponse signIn(final SignInRequest request) {
@@ -95,5 +98,19 @@ public class AuthServiceImpl implements AuthService {
         log.info("User registered successfully with ID: {}", savedUser.getId());
 
         return this.userMapper.toDTO(savedUser);
+    }
+
+    @Override
+    public void logout(final String authorizationHeader) {
+        if (!StringUtils.hasText(authorizationHeader) || !authorizationHeader.startsWith("Bearer ")) {
+            log.warn("Logout called without a valid Bearer token");
+            return;
+        }
+
+        String token = authorizationHeader.substring(7);
+        String jti = this.jwtUtils.extractJti(token);
+        long remainingTtlMillis = this.jwtUtils.getRemainingExpirationMillis(token);
+
+        this.tokenBlacklistService.blacklistToken(jti, remainingTtlMillis);
     }
 }
