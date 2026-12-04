@@ -44,6 +44,7 @@ import com.ecommerce.handler.GlobalExceptionHandler;
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
 import com.ecommerce.security.CustomUserDetails;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.service.UserService;
 import com.ecommerce.utils.JwtUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -62,6 +63,9 @@ class UserControllerTest {
 
     @MockitoBean
     private UserService userService;
+
+    @MockitoBean
+    private TokenBlacklistService tokenBlacklistService;
 
     @MockitoBean
     private JwtUtils jwtUtils;

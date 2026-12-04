@@ -10,4 +10,6 @@ public interface AuthService {
     SignInResponse signIn(SignInRequest request);
 
     UserResponseDto signUp(SignUpRequest request);
+
+    void logout(String authorizationHeader);
 }

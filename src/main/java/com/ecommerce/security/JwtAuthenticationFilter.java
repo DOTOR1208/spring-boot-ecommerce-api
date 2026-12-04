@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
 import jakarta.servlet.FilterChain;
@@ -28,6 +29,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtUtils jwtUtils;
     private final UserDetailsService userDetailsService;
+    private final TokenBlacklistService tokenBlacklistService;
 
     @Override
     protected void doFilterInternal(
@@ -39,6 +41,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         if (StringUtils.hasText(token)) {
             try {
+                String jti = this.jwtUtils.extractJti(token);
+                if (this.tokenBlacklistService.isTokenBlacklisted(jti)) {
+                    log.warn("Rejected blacklisted JWT token with JTI '{}'", jti);
+                    filterChain.doFilter(request, response);
+                    return;
+                }
+
                 String username = this.jwtUtils.extractUsername(token);
 
                 if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {

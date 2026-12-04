@@ -12,8 +12,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
 
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
@@ -32,6 +34,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public abstract class BaseIntegrationTest {
 
     protected static final MySQLContainer<?> MYSQL_CONTAINER;
+    protected static final GenericContainer<?> REDIS_CONTAINER;
 
     static {
         MYSQL_CONTAINER = new MySQLContainer<>("mysql:8.0.36")
@@ -39,6 +42,10 @@ public abstract class BaseIntegrationTest {
                 .withUsername("testuser")
                 .withPassword("testpass");
         MYSQL_CONTAINER.start();
+
+        REDIS_CONTAINER = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+                .withExposedPorts(6379);
+        REDIS_CONTAINER.start();
     }
 
     @DynamicPropertySource
@@ -50,6 +57,8 @@ public abstract class BaseIntegrationTest {
         registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
         registry.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.MySQLDialect");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "update");
+        registry.add("spring.data.redis.host", REDIS_CONTAINER::getHost);
+        registry.add("spring.data.redis.port", () -> REDIS_CONTAINER.getMappedPort(6379));
     }
 
     @Autowired

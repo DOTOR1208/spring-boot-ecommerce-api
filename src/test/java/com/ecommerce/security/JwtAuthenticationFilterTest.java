@@ -28,6 +28,7 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
 import io.jsonwebtoken.JwtException;
@@ -41,6 +42,9 @@ class JwtAuthenticationFilterTest {
 
     @Mock
     private UserDetailsService userDetailsService;
+
+    @Mock
+    private TokenBlacklistService tokenBlacklistService;
 
     @InjectMocks
     private JwtAuthenticationFilter filter;
@@ -120,7 +124,24 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
-        when(jwtUtils.extractUsername("invalid.jwt.token")).thenThrow(new JwtException("Signature mismatch"));
+        when(jwtUtils.extractJti("invalid.jwt.token")).thenThrow(new JwtException("Signature mismatch"));
+
+        filter.doFilter(request, response, filterChain);
+
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+        verify(filterChain, times(1)).doFilter(request, response);
+    }
+
+    @Test
+    @DisplayName("doFilter - When token JTI is blacklisted, rejects authentication and continues chain")
+    void doFilter_BlacklistedToken_DoesNotSetSecurityContext() throws ServletException, IOException {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer blacklisted.jwt.token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = mock(MockFilterChain.class);
+
+        when(jwtUtils.extractJti("blacklisted.jwt.token")).thenReturn("jti-revoked");
+        when(tokenBlacklistService.isTokenBlacklisted("jti-revoked")).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
 
