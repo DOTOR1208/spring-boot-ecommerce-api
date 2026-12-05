@@ -34,7 +34,6 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 public class SecurityConfiguration {
 
     private static final String[] WHITE_LIST = {
-            "/auth/**",
             "/api/auth/signup",
             "/api/auth/signin"
     };

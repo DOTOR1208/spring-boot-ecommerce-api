@@ -28,6 +28,7 @@ import com.ecommerce.service.AuthService;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
+import io.jsonwebtoken.Claims;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -108,8 +109,9 @@ public class AuthServiceImpl implements AuthService {
         }
 
         String token = authorizationHeader.substring(7);
-        String jti = this.jwtUtils.extractJti(token);
-        long remainingTtlMillis = this.jwtUtils.getRemainingExpirationMillis(token);
+        Claims claims = this.jwtUtils.extractAllClaims(token);
+        String jti = claims.getId();
+        long remainingTtlMillis = this.jwtUtils.getRemainingExpirationMillis(claims);
 
         this.tokenBlacklistService.blacklistToken(jti, remainingTtlMillis);
     }

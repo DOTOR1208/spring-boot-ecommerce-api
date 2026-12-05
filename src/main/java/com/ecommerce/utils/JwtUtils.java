@@ -62,7 +62,11 @@ public class JwtUtils {
     }
 
     public long getRemainingExpirationMillis(String token) {
-        Date expiration = extractExpiration(token);
+        return getRemainingExpirationMillis(extractAllClaims(token));
+    }
+
+    public long getRemainingExpirationMillis(Claims claims) {
+        Date expiration = claims.getExpiration();
         return Math.max(0L, expiration.getTime() - System.currentTimeMillis());
     }
 
@@ -71,7 +75,7 @@ public class JwtUtils {
         return claimsResolver.apply(claims);
     }
 
-    private Claims extractAllClaims(String token) {
+    public Claims extractAllClaims(String token) {
         return Jwts.parser()
                 .verifyWith(getSignKey())
                 .build()
@@ -84,7 +88,14 @@ public class JwtUtils {
     }
 
     public boolean validateToken(String token, UserDetails userDetails) {
-        final String username = extractUsername(token);
-        return username.equals(userDetails.getUsername()) && !isTokenExpired(token);
+        final Claims claims = extractAllClaims(token);
+        return isTokenValid(claims, userDetails);
+    }
+
+    public boolean isTokenValid(Claims claims, UserDetails userDetails) {
+        final String username = claims.getSubject();
+        return username != null
+                && username.equals(userDetails.getUsername())
+                && !claims.getExpiration().before(new Date());
     }
 }

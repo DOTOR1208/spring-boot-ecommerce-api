@@ -15,6 +15,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
+import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -41,19 +42,20 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         if (StringUtils.hasText(token)) {
             try {
-                String jti = this.jwtUtils.extractJti(token);
+                Claims claims = this.jwtUtils.extractAllClaims(token);
+                String jti = claims.getId();
                 if (this.tokenBlacklistService.isTokenBlacklisted(jti)) {
                     log.warn("Rejected blacklisted JWT token with JTI '{}'", jti);
                     filterChain.doFilter(request, response);
                     return;
                 }
 
-                String username = this.jwtUtils.extractUsername(token);
+                String username = claims.getSubject();
 
                 if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                     UserDetails userDetails = this.userDetailsService.loadUserByUsername(username);
 
-                    if (this.jwtUtils.validateToken(token, userDetails)) {
+                    if (this.jwtUtils.isTokenValid(claims, userDetails)) {
                         UsernamePasswordAuthenticationToken authenticationToken =
                                 new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities());
                         authenticationToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));

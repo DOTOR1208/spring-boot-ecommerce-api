@@ -31,7 +31,9 @@ import com.ecommerce.model.User;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
+import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
 import jakarta.servlet.ServletException;
 
 @ExtendWith(MockitoExtension.class)
@@ -79,14 +81,17 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = new MockFilterChain();
 
-        when(jwtUtils.extractUsername("valid.jwt.token")).thenReturn("johndoe");
+        Claims claims = Jwts.claims().id("jti-valid").subject("johndoe").build();
+        when(jwtUtils.extractAllClaims("valid.jwt.token")).thenReturn(claims);
+        when(tokenBlacklistService.isTokenBlacklisted("jti-valid")).thenReturn(false);
         when(userDetailsService.loadUserByUsername("johndoe")).thenReturn(userDetails);
-        when(jwtUtils.validateToken("valid.jwt.token", userDetails)).thenReturn(true);
+        when(jwtUtils.isTokenValid(claims, userDetails)).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
 
         assertNotNull(SecurityContextHolder.getContext().getAuthentication());
         assertEquals("johndoe", SecurityContextHolder.getContext().getAuthentication().getName());
+        verify(jwtUtils, times(1)).extractAllClaims("valid.jwt.token");
     }
 
     @Test
@@ -124,7 +129,7 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
-        when(jwtUtils.extractJti("invalid.jwt.token")).thenThrow(new JwtException("Signature mismatch"));
+        when(jwtUtils.extractAllClaims("invalid.jwt.token")).thenThrow(new JwtException("Signature mismatch"));
 
         filter.doFilter(request, response, filterChain);
 
@@ -140,7 +145,8 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
-        when(jwtUtils.extractJti("blacklisted.jwt.token")).thenReturn("jti-revoked");
+        Claims claims = Jwts.claims().id("jti-revoked").subject("johndoe").build();
+        when(jwtUtils.extractAllClaims("blacklisted.jwt.token")).thenReturn(claims);
         when(tokenBlacklistService.isTokenBlacklisted("jti-revoked")).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
