@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import com.ecommerce.model.Role;
 import com.ecommerce.security.CustomUserDetails;
+import com.ecommerce.security.JwtPayload;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
@@ -61,13 +62,18 @@ public class JwtUtils {
         return extractClaim(token, Claims::getId);
     }
 
-    public long getRemainingExpirationMillis(String token) {
-        return getRemainingExpirationMillis(extractAllClaims(token));
+    public JwtPayload parseToken(final String token) {
+        final Claims claims = extractAllClaims(token);
+        return new JwtPayload(
+                claims.getId(),
+                claims.getSubject(),
+                claims.getIssuedAt(),
+                claims.getExpiration()
+        );
     }
 
-    public long getRemainingExpirationMillis(Claims claims) {
-        Date expiration = claims.getExpiration();
-        return Math.max(0L, expiration.getTime() - System.currentTimeMillis());
+    public long getRemainingExpirationMillis(String token) {
+        return parseToken(token).getRemainingExpirationMillis();
     }
 
     public <T> T extractClaim(String token, Function<Claims, T> claimsResolver) {
@@ -75,7 +81,7 @@ public class JwtUtils {
         return claimsResolver.apply(claims);
     }
 
-    public Claims extractAllClaims(String token) {
+    private Claims extractAllClaims(String token) {
         return Jwts.parser()
                 .verifyWith(getSignKey())
                 .build()
@@ -88,14 +94,12 @@ public class JwtUtils {
     }
 
     public boolean validateToken(String token, UserDetails userDetails) {
-        final Claims claims = extractAllClaims(token);
-        return isTokenValid(claims, userDetails);
+        return isTokenValid(parseToken(token), userDetails);
     }
 
-    public boolean isTokenValid(Claims claims, UserDetails userDetails) {
-        final String username = claims.getSubject();
-        return username != null
-                && username.equals(userDetails.getUsername())
-                && !claims.getExpiration().before(new Date());
+    public boolean isTokenValid(final JwtPayload payload, final UserDetails userDetails) {
+        return payload.username() != null
+                && payload.username().equals(userDetails.getUsername())
+                && !payload.isExpired();
     }
 }

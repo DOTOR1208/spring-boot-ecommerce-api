@@ -24,11 +24,11 @@ import com.ecommerce.model.User;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
+import com.ecommerce.security.JwtPayload;
 import com.ecommerce.service.AuthService;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
-import io.jsonwebtoken.Claims;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -109,10 +109,8 @@ public class AuthServiceImpl implements AuthService {
         }
 
         String token = authorizationHeader.substring(7);
-        Claims claims = this.jwtUtils.extractAllClaims(token);
-        String jti = claims.getId();
-        long remainingTtlMillis = this.jwtUtils.getRemainingExpirationMillis(claims);
+        JwtPayload payload = this.jwtUtils.parseToken(token);
 
-        this.tokenBlacklistService.blacklistToken(jti, remainingTtlMillis);
+        this.tokenBlacklistService.blacklistToken(payload.jti(), payload.getRemainingExpirationMillis());
     }
 }
