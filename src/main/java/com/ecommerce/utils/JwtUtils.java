@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import com.ecommerce.model.Role;
 import com.ecommerce.security.CustomUserDetails;
+import com.ecommerce.security.JwtPayload;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
@@ -61,9 +62,18 @@ public class JwtUtils {
         return extractClaim(token, Claims::getId);
     }
 
+    public JwtPayload parseToken(final String token) {
+        final Claims claims = extractAllClaims(token);
+        return new JwtPayload(
+                claims.getId(),
+                claims.getSubject(),
+                claims.getIssuedAt(),
+                claims.getExpiration()
+        );
+    }
+
     public long getRemainingExpirationMillis(String token) {
-        Date expiration = extractExpiration(token);
-        return Math.max(0L, expiration.getTime() - System.currentTimeMillis());
+        return parseToken(token).getRemainingExpirationMillis();
     }
 
     public <T> T extractClaim(String token, Function<Claims, T> claimsResolver) {
@@ -84,7 +94,12 @@ public class JwtUtils {
     }
 
     public boolean validateToken(String token, UserDetails userDetails) {
-        final String username = extractUsername(token);
-        return username.equals(userDetails.getUsername()) && !isTokenExpired(token);
+        return isTokenValid(parseToken(token), userDetails);
+    }
+
+    public boolean isTokenValid(final JwtPayload payload, final UserDetails userDetails) {
+        return payload.username() != null
+                && payload.username().equals(userDetails.getUsername())
+                && !payload.isExpired();
     }
 }

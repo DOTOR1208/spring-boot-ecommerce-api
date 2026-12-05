@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.Date;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -79,14 +80,17 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = new MockFilterChain();
 
-        when(jwtUtils.extractUsername("valid.jwt.token")).thenReturn("johndoe");
+        JwtPayload payload = new JwtPayload("jti-valid", "johndoe", new Date(), new Date(System.currentTimeMillis() + 60_000L));
+        when(jwtUtils.parseToken("valid.jwt.token")).thenReturn(payload);
+        when(tokenBlacklistService.isTokenBlacklisted("jti-valid")).thenReturn(false);
         when(userDetailsService.loadUserByUsername("johndoe")).thenReturn(userDetails);
-        when(jwtUtils.validateToken("valid.jwt.token", userDetails)).thenReturn(true);
+        when(jwtUtils.isTokenValid(payload, userDetails)).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
 
         assertNotNull(SecurityContextHolder.getContext().getAuthentication());
         assertEquals("johndoe", SecurityContextHolder.getContext().getAuthentication().getName());
+        verify(jwtUtils, times(1)).parseToken("valid.jwt.token");
     }
 
     @Test
@@ -124,7 +128,7 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
-        when(jwtUtils.extractJti("invalid.jwt.token")).thenThrow(new JwtException("Signature mismatch"));
+        when(jwtUtils.parseToken("invalid.jwt.token")).thenThrow(new JwtException("Signature mismatch"));
 
         filter.doFilter(request, response, filterChain);
 
@@ -140,7 +144,8 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
-        when(jwtUtils.extractJti("blacklisted.jwt.token")).thenReturn("jti-revoked");
+        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", new Date(), new Date(System.currentTimeMillis() + 60_000L));
+        when(jwtUtils.parseToken("blacklisted.jwt.token")).thenReturn(payload);
         when(tokenBlacklistService.isTokenBlacklisted("jti-revoked")).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
