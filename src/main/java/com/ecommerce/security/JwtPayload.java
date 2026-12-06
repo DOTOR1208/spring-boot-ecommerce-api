@@ -6,6 +6,7 @@ public record JwtPayload(
         String jti,
         String username,
         Date issuedAt,
+        long issuedAtMillis,
         Date expiration
 ) {
     public boolean isExpired() {

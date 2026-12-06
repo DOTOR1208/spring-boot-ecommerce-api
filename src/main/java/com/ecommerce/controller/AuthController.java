@@ -7,6 +7,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.ecommerce.dto.request.LogoutRequest;
+import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
 import com.ecommerce.dto.response.SignInResponse;
@@ -38,11 +40,18 @@ public class AuthController {
         return SuccessResponse.of(this.authService.signIn(request));
     }
 
+    @PostMapping("/refresh")
+    public SuccessResponse<SignInResponse> refreshToken(@Valid @RequestBody final RefreshTokenRequest request) {
+        log.info("Received refresh token request");
+        return SuccessResponse.of(this.authService.refreshToken(request));
+    }
+
     @PostMapping("/logout")
     public SuccessResponse<String> logout(
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) final String authorizationHeader) {
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) final String authorizationHeader,
+            @RequestBody(required = false) final LogoutRequest request) {
         log.info("Received logout request");
-        this.authService.logout(authorizationHeader);
+        this.authService.logout(authorizationHeader, request);
         return SuccessResponse.of("Logged out successfully");
     }
 }

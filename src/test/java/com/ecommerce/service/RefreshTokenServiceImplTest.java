@@ -1,0 +1,135 @@
+package com.ecommerce.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Instant;
+import java.util.Optional;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import com.ecommerce.exception.BadRequestException;
+import com.ecommerce.model.RefreshToken;
+import com.ecommerce.model.User;
+import com.ecommerce.repository.RefreshTokenRepository;
+import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
+import com.ecommerce.service.impl.RefreshTokenServiceImpl;
+
+@ExtendWith(MockitoExtension.class)
+class RefreshTokenServiceImplTest {
+
+    @Mock
+    private RefreshTokenRepository refreshTokenRepository;
+
+    @InjectMocks
+    private RefreshTokenServiceImpl refreshTokenService;
+
+    private User sampleUser;
+
+    @BeforeEach
+    void setUp() {
+        ReflectionTestUtils.setField(this.refreshTokenService, "refreshDurationSeconds", 604800L);
+        this.sampleUser = User.builder()
+                .id(1)
+                .userName("alice")
+                .email("alice@example.com")
+                .deleted(false)
+                .build();
+    }
+
+    @Test
+    @DisplayName("createRefreshToken - Stores SHA-256 hash instead of raw token and returns raw token")
+    void createRefreshToken_StoresHashAndReturnsRawToken() {
+        IssuedRefreshToken issued = refreshTokenService.createRefreshToken(sampleUser);
+
+        ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
+        verify(refreshTokenRepository).save(captor.capture());
+
+        RefreshToken saved = captor.getValue();
+        assertNotNull(issued.rawToken());
+        assertNotNull(issued.expiryDate());
+        assertNotEquals(issued.rawToken(), saved.getTokenHash());
+        assertEquals(64, saved.getTokenHash().length());
+        assertFalse(saved.isRevoked());
+    }
+
+    @Test
+    @DisplayName("verifyAndRotate - Marks existing valid token as revoked and returns owner User")
+    void verifyAndRotate_ValidToken_RotatesAndReturnsUser() {
+        RefreshToken existing = RefreshToken.builder()
+                .id(10L)
+                .tokenHash("any")
+                .user(sampleUser)
+                .expiryDate(Instant.now().plusSeconds(3600))
+                .revoked(false)
+                .createdAt(Instant.now())
+                .build();
+
+        when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(existing));
+
+        User result = refreshTokenService.verifyAndRotate("raw-token-value");
+
+        assertEquals("alice", result.getUserName());
+        assertTrue(existing.isRevoked());
+        verify(refreshTokenRepository).save(existing);
+    }
+
+    @Test
+    @DisplayName("verifyAndRotate - Throws BadRequestException when token is already revoked")
+    void verifyAndRotate_RevokedToken_ThrowsBadRequest() {
+        RefreshToken revokedToken = RefreshToken.builder()
+                .id(10L)
+                .tokenHash("any")
+                .user(sampleUser)
+                .expiryDate(Instant.now().plusSeconds(3600))
+                .revoked(true)
+                .createdAt(Instant.now())
+                .build();
+
+        when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(revokedToken));
+
+        assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
+    }
+
+    @Test
+    @DisplayName("verifyAndRotate - Throws BadRequestException when token is expired")
+    void verifyAndRotate_ExpiredToken_ThrowsBadRequest() {
+        RefreshToken expiredToken = RefreshToken.builder()
+                .id(10L)
+                .tokenHash("any")
+                .user(sampleUser)
+                .expiryDate(Instant.now().minusSeconds(60))
+                .revoked(false)
+                .createdAt(Instant.now().minusSeconds(120))
+                .build();
+
+        when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(expiredToken));
+
+        assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
+    }
+
+    @Test
+    @DisplayName("revokeAllUserRefreshTokens - Delegates bulk revocation to repository")
+    void revokeAllUserRefreshTokens_DelegatesToRepository() {
+        when(refreshTokenRepository.revokeAllActiveByUser(sampleUser)).thenReturn(2);
+
+        refreshTokenService.revokeAllUserRefreshTokens(sampleUser);
+
+        verify(refreshTokenRepository).revokeAllActiveByUser(sampleUser);
+    }
+}

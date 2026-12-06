@@ -35,7 +35,8 @@ public class SecurityConfiguration {
 
     private static final String[] WHITE_LIST = {
             "/api/auth/signup",
-            "/api/auth/signin"
+            "/api/auth/signin",
+            "/api/auth/refresh"
     };
 
     private final JwtAuthenticationFilter jwtRequestFilter;

@@ -32,14 +32,17 @@ public class JwtUtils {
 
     public String generateToken(final CustomUserDetails user) {
         Map<String, Object> claims = new HashMap<>();
-        Date expirationDate = new Date(System.currentTimeMillis() + 1000 * jwtDuration);
+        long nowMillis = System.currentTimeMillis();
+        Date now = new Date(nowMillis);
+        Date expirationDate = new Date(nowMillis + 1000L * jwtDuration);
 
         return Jwts.builder()
                 .claims(claims)
                 .id(UUID.randomUUID().toString())
                 .subject(user.getUsername())
                 .claim("roles", user.getRoles().stream().map(Role::getName).toList())
-                .issuedAt(new Date())
+                .claim("iatMs", nowMillis)
+                .issuedAt(now)
                 .expiration(expirationDate)
                 .signWith(getSignKey())
                 .compact();
@@ -64,10 +67,16 @@ public class JwtUtils {
 
     public JwtPayload parseToken(final String token) {
         final Claims claims = extractAllClaims(token);
+        Number iatMsClaim = claims.get("iatMs", Number.class);
+        long issuedAtMillis = iatMsClaim != null
+                ? iatMsClaim.longValue()
+                : (claims.getIssuedAt() != null ? claims.getIssuedAt().getTime() : 0L);
+
         return new JwtPayload(
                 claims.getId(),
                 claims.getSubject(),
                 claims.getIssuedAt(),
+                issuedAtMillis,
                 claims.getExpiration()
         );
     }

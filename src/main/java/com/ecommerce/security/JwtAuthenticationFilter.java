@@ -50,6 +50,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 }
 
                 String username = payload.username();
+                if (this.tokenBlacklistService.isIssuedBeforeRevocation(username, payload.issuedAtMillis())) {
+                    log.warn("Rejected JWT token for user '{}' issued before password/session revocation", username);
+                    filterChain.doFilter(request, response);
+                    return;
+                }
 
                 if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                     UserDetails userDetails = this.userDetailsService.loadUserByUsername(username);

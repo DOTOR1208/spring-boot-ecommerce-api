@@ -18,6 +18,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import com.ecommerce.service.impl.RedisTokenBlacklistService;
 
@@ -66,5 +67,29 @@ class RedisTokenBlacklistServiceTest {
         when(redisTemplate.hasKey("auth:blacklist:jti-123")).thenReturn(false);
 
         assertFalse(blacklistService.isTokenBlacklisted("jti-123"));
+    }
+
+    @Test
+    @DisplayName("revokeAllUserTokens - Stores revocation timestamp in Redis with JWT duration TTL")
+    void revokeAllUserTokens_StoresTimestampInRedis() {
+        ReflectionTestUtils.setField(blacklistService, "jwtDurationSeconds", 900L);
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+
+        blacklistService.revokeAllUserTokens("alice");
+
+        verify(valueOperations).set(
+                org.mockito.ArgumentMatchers.eq("auth:revoked-before:alice"),
+                anyString(),
+                org.mockito.ArgumentMatchers.eq(Duration.ofSeconds(900L)));
+    }
+
+    @Test
+    @DisplayName("isIssuedBeforeRevocation - Returns true when token issuedAtMillis is older than revocation timestamp")
+    void isIssuedBeforeRevocation_OlderToken_ReturnsTrue() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get("auth:revoked-before:alice")).thenReturn("2000");
+
+        assertTrue(blacklistService.isIssuedBeforeRevocation("alice", 1000L));
+        assertFalse(blacklistService.isIssuedBeforeRevocation("alice", 3000L));
     }
 }

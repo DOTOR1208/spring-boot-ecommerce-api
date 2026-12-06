@@ -80,9 +80,11 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = new MockFilterChain();
 
-        JwtPayload payload = new JwtPayload("jti-valid", "johndoe", new Date(), new Date(System.currentTimeMillis() + 60_000L));
+        long now = System.currentTimeMillis();
+        JwtPayload payload = new JwtPayload("jti-valid", "johndoe", new Date(now), now, new Date(now + 60_000L));
         when(jwtUtils.parseToken("valid.jwt.token")).thenReturn(payload);
         when(tokenBlacklistService.isTokenBlacklisted("jti-valid")).thenReturn(false);
+        when(tokenBlacklistService.isIssuedBeforeRevocation("johndoe", now)).thenReturn(false);
         when(userDetailsService.loadUserByUsername("johndoe")).thenReturn(userDetails);
         when(jwtUtils.isTokenValid(payload, userDetails)).thenReturn(true);
 
@@ -144,9 +146,30 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
-        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", new Date(), new Date(System.currentTimeMillis() + 60_000L));
+        long now = System.currentTimeMillis();
+        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", new Date(now), now, new Date(now + 60_000L));
         when(jwtUtils.parseToken("blacklisted.jwt.token")).thenReturn(payload);
         when(tokenBlacklistService.isTokenBlacklisted("jti-revoked")).thenReturn(true);
+
+        filter.doFilter(request, response, filterChain);
+
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+        verify(filterChain, times(1)).doFilter(request, response);
+    }
+
+    @Test
+    @DisplayName("doFilter - When token was issued before password/session revocation, rejects authentication")
+    void doFilter_IssuedBeforeRevocation_DoesNotSetSecurityContext() throws ServletException, IOException {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer revoked.session.token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = mock(MockFilterChain.class);
+
+        long now = System.currentTimeMillis();
+        JwtPayload payload = new JwtPayload("jti-old", "johndoe", new Date(now), now, new Date(now + 60_000L));
+        when(jwtUtils.parseToken("revoked.session.token")).thenReturn(payload);
+        when(tokenBlacklistService.isTokenBlacklisted("jti-old")).thenReturn(false);
+        when(tokenBlacklistService.isIssuedBeforeRevocation("johndoe", now)).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
 

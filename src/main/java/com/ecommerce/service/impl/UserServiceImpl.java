@@ -18,6 +18,8 @@ import com.ecommerce.exception.UserNotFoundException;
 import com.ecommerce.mapper.UserMapper;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.UserRepository;
+import com.ecommerce.service.RefreshTokenService;
+import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.service.UserService;
 
 import lombok.RequiredArgsConstructor;
@@ -31,6 +33,8 @@ public class UserServiceImpl implements UserService {
     private final UserRepository userRepository;
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
+    private final RefreshTokenService refreshTokenService;
+    private final TokenBlacklistService tokenBlacklistService;
 
     @Override
     public List<UserResponseDto> getAllUsers() {
@@ -103,7 +107,9 @@ public class UserServiceImpl implements UserService {
 
         user.setPassword(this.passwordEncoder.encode(request.getNewPassword()));
         this.userRepository.save(user);
-        log.info("Password changed successfully for user: '{}'", username);
+        this.refreshTokenService.revokeAllUserRefreshTokens(user);
+        this.tokenBlacklistService.revokeAllUserTokens(username);
+        log.info("Password changed and all active sessions revoked for user: '{}'", username);
     }
 
     @Override

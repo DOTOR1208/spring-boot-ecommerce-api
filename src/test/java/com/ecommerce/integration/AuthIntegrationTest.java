@@ -12,6 +12,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
+import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
 import com.ecommerce.model.User;
@@ -231,5 +233,114 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 JsonNode.class
         );
         assertThat(profileAfterLogout.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    @DisplayName("Refresh token rotation: issues new token pair and rejects reused old refresh token")
+    void refreshToken_ValidToken_RotatesAndRejectsReusedOldToken() {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Grace Hopper")
+                .userName("grace_refresh")
+                .email("grace_refresh@example.com")
+                .password("Compiler123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("grace_refresh")
+                .password("Compiler123!")
+                .build();
+        ResponseEntity<JsonNode> signInResponse = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class);
+        String oldRefreshToken = signInResponse.getBody().get("data").get("refreshToken").asText();
+        assertThat(oldRefreshToken).isNotBlank();
+
+        ResponseEntity<JsonNode> refreshResponse = restTemplate.postForEntity(
+                "/api/auth/refresh",
+                new RefreshTokenRequest(oldRefreshToken),
+                JsonNode.class
+        );
+        assertThat(refreshResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String newAccessToken = refreshResponse.getBody().get("data").get("token").asText();
+        String newRefreshToken = refreshResponse.getBody().get("data").get("refreshToken").asText();
+        assertThat(newAccessToken).isNotBlank();
+        assertThat(newRefreshToken).isNotBlank().isNotEqualTo(oldRefreshToken);
+
+        ResponseEntity<JsonNode> profileWithNewAccess = restTemplate.exchange(
+                "/api/users/me",
+                HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(newAccessToken)),
+                JsonNode.class
+        );
+        assertThat(profileWithNewAccess.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<JsonNode> reusedRefreshResponse = restTemplate.postForEntity(
+                "/api/auth/refresh",
+                new RefreshTokenRequest(oldRefreshToken),
+                JsonNode.class
+        );
+        assertThat(reusedRefreshResponse.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("Password change revokes all active access and refresh tokens across all sessions")
+    void changePassword_RevokesAllSessionsAcrossDevices() {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Alan Turing")
+                .userName("alan_pw_revoke")
+                .email("alan_pw_revoke@example.com")
+                .password("Enigma123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("alan_pw_revoke")
+                .password("Enigma123!")
+                .build();
+        JsonNode deviceAData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class).getBody().get("data");
+        JsonNode deviceBData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class).getBody().get("data");
+
+        String tokenA = deviceAData.get("token").asText();
+        String refreshA = deviceAData.get("refreshToken").asText();
+        String tokenB = deviceBData.get("token").asText();
+        String refreshB = deviceBData.get("refreshToken").asText();
+
+        ChangePasswordRequest changePasswordRequest = ChangePasswordRequest.builder()
+                .currentPassword("Enigma123!")
+                .newPassword("Bombe456!")
+                .confirmPassword("Bombe456!")
+                .build();
+        ResponseEntity<JsonNode> changePwResponse = restTemplate.exchange(
+                "/api/users/change-password",
+                HttpMethod.PUT,
+                new HttpEntity<>(changePasswordRequest, createAuthHeaders(tokenA)),
+                JsonNode.class
+        );
+        assertThat(changePwResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(tokenA)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(tokenB)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(refreshA), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(refreshB), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        SignInRequest newSignInRequest = SignInRequest.builder()
+                .userName("alan_pw_revoke")
+                .password("Bombe456!")
+                .build();
+        ResponseEntity<JsonNode> reLoginResponse = restTemplate.postForEntity("/api/auth/signin", newSignInRequest, JsonNode.class);
+        assertThat(reLoginResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String freshToken = reLoginResponse.getBody().get("data").get("token").asText();
+
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(freshToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
     }
 }
