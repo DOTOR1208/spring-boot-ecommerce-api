@@ -17,4 +17,6 @@ public class SignInResponse {
 
     private String token;
     private Date expiredDate;
+    private String refreshToken;
+    private Date refreshExpiredDate;
 }

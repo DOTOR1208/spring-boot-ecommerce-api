@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -30,6 +31,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import com.ecommerce.constant.SecurityRole;
+import com.ecommerce.dto.request.LogoutRequest;
+import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
 import com.ecommerce.dto.response.SignInResponse;
@@ -41,6 +44,7 @@ import com.ecommerce.model.User;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
+import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
 import com.ecommerce.service.impl.AuthServiceImpl;
 import com.ecommerce.utils.JwtUtils;
 
@@ -64,6 +68,12 @@ class AuthServiceImplTest {
 
     @Mock
     private UserMapper userMapper;
+
+    @Mock
+    private TokenBlacklistService tokenBlacklistService;
+
+    @Mock
+    private RefreshTokenService refreshTokenService;
 
     @InjectMocks
     private AuthServiceImpl authService;
@@ -104,19 +114,44 @@ class AuthServiceImplTest {
             CustomUserDetails userDetails = new CustomUserDetails(sampleUser);
             Authentication authentication = mock(Authentication.class);
             Date expiry = new Date(System.currentTimeMillis() + 3600000);
+            Date refreshExpiry = new Date(System.currentTimeMillis() + 604800000);
 
             when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class)))
                     .thenReturn(authentication);
             when(authentication.getPrincipal()).thenReturn(userDetails);
+            when(userRepository.findByUserName("alice")).thenReturn(Optional.of(sampleUser));
             when(jwtUtils.generateToken(userDetails)).thenReturn("mock.jwt.token");
             when(jwtUtils.extractExpiration("mock.jwt.token")).thenReturn(expiry);
+            when(refreshTokenService.createRefreshToken(sampleUser))
+                    .thenReturn(new IssuedRefreshToken("opaque.refresh.token", refreshExpiry));
 
             SignInResponse response = authService.signIn(request);
 
             assertNotNull(response);
             assertEquals("mock.jwt.token", response.getToken());
             assertEquals(expiry, response.getExpiredDate());
+            assertEquals("opaque.refresh.token", response.getRefreshToken());
+            assertEquals(refreshExpiry, response.getRefreshExpiredDate());
             verify(authenticationManager, times(1)).authenticate(any(UsernamePasswordAuthenticationToken.class));
+        }
+
+        @Test
+        @DisplayName("refreshToken - When valid, rotates refresh token and returns new token pair")
+        void refreshToken_Success() {
+            Date newAccessExpiry = new Date(System.currentTimeMillis() + 900_000L);
+            Date newRefreshExpiry = new Date(System.currentTimeMillis() + 604_800_000L);
+
+            when(refreshTokenService.verifyAndRotate("old.refresh.token")).thenReturn(sampleUser);
+            when(jwtUtils.generateToken(any(CustomUserDetails.class))).thenReturn("new.access.token");
+            when(jwtUtils.extractExpiration("new.access.token")).thenReturn(newAccessExpiry);
+            when(refreshTokenService.createRefreshToken(sampleUser))
+                    .thenReturn(new IssuedRefreshToken("new.refresh.token", newRefreshExpiry));
+
+            SignInResponse response = authService.refreshToken(new RefreshTokenRequest("old.refresh.token"));
+
+            assertEquals("new.access.token", response.getToken());
+            assertEquals("new.refresh.token", response.getRefreshToken());
+            verify(refreshTokenService).verifyAndRotate("old.refresh.token");
         }
 
         @Test

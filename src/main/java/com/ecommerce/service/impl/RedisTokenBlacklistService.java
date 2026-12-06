@@ -2,6 +2,7 @@ package com.ecommerce.service.impl;
 
 import java.time.Duration;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -17,8 +18,12 @@ import lombok.extern.slf4j.Slf4j;
 public class RedisTokenBlacklistService implements TokenBlacklistService {
 
     private static final String BLACKLIST_KEY_PREFIX = "auth:blacklist:";
+    private static final String REVOKED_BEFORE_KEY_PREFIX = "auth:revoked-before:";
 
     private final StringRedisTemplate redisTemplate;
+
+    @Value("${jwt.duration:900}")
+    private long jwtDurationSeconds;
 
     @Override
     public void blacklistToken(final String jti, final long ttlMillis) {
@@ -38,5 +43,30 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
         }
         String key = BLACKLIST_KEY_PREFIX + jti;
         return Boolean.TRUE.equals(this.redisTemplate.hasKey(key));
+    }
+
+    @Override
+    public void revokeAllUserTokens(final String username) {
+        if (!StringUtils.hasText(username) || this.jwtDurationSeconds <= 0) {
+            return;
+        }
+        String key = REVOKED_BEFORE_KEY_PREFIX + username;
+        String revokedAtMillis = String.valueOf(System.currentTimeMillis());
+        this.redisTemplate.opsForValue().set(key, revokedAtMillis, Duration.ofSeconds(this.jwtDurationSeconds));
+        log.info("Revoked all active access tokens for user '{}' issued before {}", username, revokedAtMillis);
+    }
+
+    @Override
+    public boolean isIssuedBeforeRevocation(final String username, final long issuedAtMillis) {
+        if (!StringUtils.hasText(username)) {
+            return false;
+        }
+        String key = REVOKED_BEFORE_KEY_PREFIX + username;
+        String value = this.redisTemplate.opsForValue().get(key);
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        long revokedBeforeMillis = Long.parseLong(value);
+        return issuedAtMillis < revokedBeforeMillis;
     }
 }

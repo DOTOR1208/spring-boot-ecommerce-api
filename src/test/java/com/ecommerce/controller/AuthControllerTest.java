@@ -23,6 +23,8 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.ecommerce.dto.request.LogoutRequest;
+import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
 import com.ecommerce.dto.response.SignInResponse;
@@ -204,6 +206,28 @@ class AuthControllerTest {
     }
 
     @Test
+    @DisplayName("POST /api/auth/refresh - Returns new access and refresh token pair")
+    void refreshToken_Success() throws Exception {
+        RefreshTokenRequest request = new RefreshTokenRequest("valid.refresh.token");
+        SignInResponse response = SignInResponse.builder()
+                .token("new.access.token")
+                .expiredDate(new Date())
+                .refreshToken("new.refresh.token")
+                .refreshExpiredDate(new Date())
+                .build();
+
+        when(authService.refreshToken(any(RefreshTokenRequest.class))).thenReturn(response);
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.operationType").value("SUCCESS"))
+                .andExpect(jsonPath("$.data.token").value("new.access.token"))
+                .andExpect(jsonPath("$.data.refreshToken").value("new.refresh.token"));
+    }
+
+    @Test
     @DisplayName("POST /api/auth/logout - Delegates Authorization header to AuthService and returns 200 OK")
     void logout_Success() throws Exception {
         mockMvc.perform(post("/api/auth/logout")
@@ -212,6 +236,6 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.operationType").value("SUCCESS"))
                 .andExpect(jsonPath("$.data").value("Logged out successfully"));
 
-        verify(authService).logout("Bearer valid.jwt.token");
+        verify(authService).logout("Bearer valid.jwt.token", null);
     }
 }
