@@ -5,6 +5,7 @@ import java.util.Date;
 public record JwtPayload(
         String jti,
         String username,
+        String familyId,
         Date issuedAt,
         long issuedAtMillis,
         Date expiration

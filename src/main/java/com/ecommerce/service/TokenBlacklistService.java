@@ -9,4 +9,8 @@ public interface TokenBlacklistService {
     void revokeAllUserTokens(String username);
 
     boolean isIssuedBeforeRevocation(String username, long issuedAtMillis);
+
+    void revokeFamily(String familyId);
+
+    boolean isFamilyRevoked(String familyId);
 }

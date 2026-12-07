@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.HexFormat;
+import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -19,6 +20,7 @@ import com.ecommerce.model.RefreshToken;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.RefreshTokenRepository;
 import com.ecommerce.service.RefreshTokenService;
+import com.ecommerce.service.TokenBlacklistService;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -32,6 +34,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     private static final int TOKEN_BYTE_LENGTH = 32;
 
     private final RefreshTokenRepository refreshTokenRepository;
+    private final TokenBlacklistService tokenBlacklistService;
 
     @Value("${jwt.refresh-duration:604800}")
     private long refreshDurationSeconds;
@@ -39,12 +42,19 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     @Override
     @Transactional
     public IssuedRefreshToken createRefreshToken(final User user) {
+        return createRefreshToken(user, UUID.randomUUID().toString());
+    }
+
+    @Override
+    @Transactional
+    public IssuedRefreshToken createRefreshToken(final User user, final String familyId) {
         String rawToken = generateOpaqueToken();
         Instant now = Instant.now();
         Instant expiry = now.plusSeconds(this.refreshDurationSeconds);
 
         RefreshToken entity = RefreshToken.builder()
                 .tokenHash(sha256Hex(rawToken))
+                .familyId(familyId)
                 .user(user)
                 .expiryDate(expiry)
                 .revoked(false)
@@ -52,14 +62,14 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
                 .build();
 
         this.refreshTokenRepository.save(entity);
-        log.debug("Created refresh token for user '{}'", user.getUserName());
+        log.debug("Created refresh token for user '{}' in family '{}'", user.getUserName(), familyId);
 
-        return new IssuedRefreshToken(rawToken, Date.from(expiry));
+        return new IssuedRefreshToken(rawToken, Date.from(expiry), familyId);
     }
 
     @Override
-    @Transactional
-    public User verifyAndRotate(final String rawToken) {
+    @Transactional(noRollbackFor = BadRequestException.class)
+    public RotatedSession verifyAndRotate(final String rawToken) {
         if (!StringUtils.hasText(rawToken)) {
             throw new BadRequestException("Refresh token must not be blank");
         }
@@ -69,8 +79,12 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
                 .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
 
         if (refreshToken.isRevoked()) {
-            log.warn("Rejected revoked refresh token for user '{}'", refreshToken.getUser().getUserName());
-            throw new BadRequestException("Refresh token has been revoked");
+            String familyId = refreshToken.getFamilyId();
+            log.warn("SECURITY ALERT: Refresh token reuse detected for user '{}' in family '{}'. Revoking entire token family.",
+                    refreshToken.getUser().getUserName(), familyId);
+            this.refreshTokenRepository.revokeAllByFamilyId(familyId);
+            this.tokenBlacklistService.revokeFamily(familyId);
+            throw new BadRequestException("Refresh token reuse detected. Session revoked.");
         }
 
         if (refreshToken.getExpiryDate().isBefore(Instant.now())) {
@@ -81,7 +95,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         refreshToken.setRevoked(true);
         this.refreshTokenRepository.save(refreshToken);
 
-        return refreshToken.getUser();
+        return new RotatedSession(refreshToken.getUser(), refreshToken.getFamilyId());
     }
 
     @Override
@@ -92,11 +106,10 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         }
         String tokenHash = sha256Hex(rawToken);
         this.refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
-            if (!token.isRevoked()) {
-                token.setRevoked(true);
-                this.refreshTokenRepository.save(token);
-                log.info("Revoked refresh token for user '{}'", token.getUser().getUserName());
-            }
+            String familyId = token.getFamilyId();
+            this.refreshTokenRepository.revokeAllByFamilyId(familyId);
+            this.tokenBlacklistService.revokeFamily(familyId);
+            log.info("Revoked refresh token family '{}' for user '{}'", familyId, token.getUser().getUserName());
         });
     }
 

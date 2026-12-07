@@ -49,6 +49,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     return;
                 }
 
+                if (this.tokenBlacklistService.isFamilyRevoked(payload.familyId())) {
+                    log.warn("Rejected JWT token belonging to revoked family '{}'", payload.familyId());
+                    filterChain.doFilter(request, response);
+                    return;
+                }
+
                 String username = payload.username();
                 if (this.tokenBlacklistService.isIssuedBeforeRevocation(username, payload.issuedAtMillis())) {
                     log.warn("Rejected JWT token for user '{}' issued before password/session revocation", username);

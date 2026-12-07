@@ -28,6 +28,7 @@ import com.ecommerce.model.RefreshToken;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.RefreshTokenRepository;
 import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
+import com.ecommerce.service.RefreshTokenService.RotatedSession;
 import com.ecommerce.service.impl.RefreshTokenServiceImpl;
 
 @ExtendWith(MockitoExtension.class)
@@ -35,6 +36,9 @@ class RefreshTokenServiceImplTest {
 
     @Mock
     private RefreshTokenRepository refreshTokenRepository;
+
+    @Mock
+    private TokenBlacklistService tokenBlacklistService;
 
     @InjectMocks
     private RefreshTokenServiceImpl refreshTokenService;
@@ -69,11 +73,12 @@ class RefreshTokenServiceImplTest {
     }
 
     @Test
-    @DisplayName("verifyAndRotate - Marks existing valid token as revoked and returns owner User")
+    @DisplayName("verifyAndRotate - Marks existing valid token as revoked and returns RotatedSession")
     void verifyAndRotate_ValidToken_RotatesAndReturnsUser() {
         RefreshToken existing = RefreshToken.builder()
                 .id(10L)
                 .tokenHash("any")
+                .familyId("fam-1")
                 .user(sampleUser)
                 .expiryDate(Instant.now().plusSeconds(3600))
                 .revoked(false)
@@ -82,19 +87,21 @@ class RefreshTokenServiceImplTest {
 
         when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(existing));
 
-        User result = refreshTokenService.verifyAndRotate("raw-token-value");
+        RotatedSession result = refreshTokenService.verifyAndRotate("raw-token-value");
 
-        assertEquals("alice", result.getUserName());
+        assertEquals("alice", result.user().getUserName());
+        assertEquals("fam-1", result.familyId());
         assertTrue(existing.isRevoked());
         verify(refreshTokenRepository).save(existing);
     }
 
     @Test
-    @DisplayName("verifyAndRotate - Throws BadRequestException when token is already revoked")
-    void verifyAndRotate_RevokedToken_ThrowsBadRequest() {
+    @DisplayName("verifyAndRotate - Revokes entire token family in MySQL and Redis when revoked token is reused")
+    void verifyAndRotate_RevokedToken_RevokesEntireFamilyAndThrowsBadRequest() {
         RefreshToken revokedToken = RefreshToken.builder()
                 .id(10L)
                 .tokenHash("any")
+                .familyId("fam-compromised")
                 .user(sampleUser)
                 .expiryDate(Instant.now().plusSeconds(3600))
                 .revoked(true)
@@ -104,6 +111,8 @@ class RefreshTokenServiceImplTest {
         when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(revokedToken));
 
         assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
+        verify(refreshTokenRepository).revokeAllByFamilyId("fam-compromised");
+        verify(tokenBlacklistService).revokeFamily("fam-compromised");
     }
 
     @Test

@@ -32,6 +32,7 @@ import com.ecommerce.security.JwtPayload;
 import com.ecommerce.service.AuthService;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
+import com.ecommerce.service.RefreshTokenService.RotatedSession;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
 
@@ -66,9 +67,9 @@ public class AuthServiceImpl implements AuthService {
                 .orElseThrow(() -> new UserNotFoundException(
                         String.format("User not found with username: %s", userDetails.getUsername())));
 
-        String token = this.jwtUtils.generateToken(userDetails);
-        Date expiredDate = this.jwtUtils.extractExpiration(token);
         IssuedRefreshToken refreshToken = this.refreshTokenService.createRefreshToken(user);
+        String token = this.jwtUtils.generateToken(userDetails, refreshToken.familyId());
+        Date expiredDate = this.jwtUtils.extractExpiration(token);
 
         log.info("User '{}' authenticated successfully", request.getUserName());
 
@@ -81,18 +82,19 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = BadRequestException.class)
     public SignInResponse refreshToken(final RefreshTokenRequest request) {
-        User user = this.refreshTokenService.verifyAndRotate(request.getRefreshToken());
+        RotatedSession session = this.refreshTokenService.verifyAndRotate(request.getRefreshToken());
+        User user = session.user();
 
         if (user.isDeleted()) {
             throw new BadRequestException("User account is disabled");
         }
 
         CustomUserDetails userDetails = new CustomUserDetails(user);
-        String newAccessToken = this.jwtUtils.generateToken(userDetails);
+        String newAccessToken = this.jwtUtils.generateToken(userDetails, session.familyId());
         Date expiredDate = this.jwtUtils.extractExpiration(newAccessToken);
-        IssuedRefreshToken newRefreshToken = this.refreshTokenService.createRefreshToken(user);
+        IssuedRefreshToken newRefreshToken = this.refreshTokenService.createRefreshToken(user, session.familyId());
 
         log.info("Rotated refresh token and issued new access token for user '{}'", user.getUserName());
 

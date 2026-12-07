@@ -19,6 +19,7 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
 
     private static final String BLACKLIST_KEY_PREFIX = "auth:blacklist:";
     private static final String REVOKED_BEFORE_KEY_PREFIX = "auth:revoked-before:";
+    private static final String REVOKED_FAMILY_KEY_PREFIX = "auth:revoked-family:";
 
     private final StringRedisTemplate redisTemplate;
 
@@ -68,5 +69,24 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
         }
         long revokedBeforeMillis = Long.parseLong(value);
         return issuedAtMillis < revokedBeforeMillis;
+    }
+
+    @Override
+    public void revokeFamily(final String familyId) {
+        if (!StringUtils.hasText(familyId) || this.jwtDurationSeconds <= 0) {
+            return;
+        }
+        String key = REVOKED_FAMILY_KEY_PREFIX + familyId;
+        this.redisTemplate.opsForValue().set(key, "1", Duration.ofSeconds(this.jwtDurationSeconds));
+        log.warn("Revoked token family '{}' on Redis for {} s", familyId, this.jwtDurationSeconds);
+    }
+
+    @Override
+    public boolean isFamilyRevoked(final String familyId) {
+        if (!StringUtils.hasText(familyId)) {
+            return false;
+        }
+        String key = REVOKED_FAMILY_KEY_PREFIX + familyId;
+        return Boolean.TRUE.equals(this.redisTemplate.hasKey(key));
     }
 }

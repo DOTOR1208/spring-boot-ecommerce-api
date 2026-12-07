@@ -45,6 +45,7 @@ import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
 import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
+import com.ecommerce.service.RefreshTokenService.RotatedSession;
 import com.ecommerce.service.impl.AuthServiceImpl;
 import com.ecommerce.utils.JwtUtils;
 
@@ -120,10 +121,10 @@ class AuthServiceImplTest {
                     .thenReturn(authentication);
             when(authentication.getPrincipal()).thenReturn(userDetails);
             when(userRepository.findByUserName("alice")).thenReturn(Optional.of(sampleUser));
-            when(jwtUtils.generateToken(userDetails)).thenReturn("mock.jwt.token");
-            when(jwtUtils.extractExpiration("mock.jwt.token")).thenReturn(expiry);
             when(refreshTokenService.createRefreshToken(sampleUser))
-                    .thenReturn(new IssuedRefreshToken("opaque.refresh.token", refreshExpiry));
+                    .thenReturn(new IssuedRefreshToken("opaque.refresh.token", refreshExpiry, "fam-1"));
+            when(jwtUtils.generateToken(userDetails, "fam-1")).thenReturn("mock.jwt.token");
+            when(jwtUtils.extractExpiration("mock.jwt.token")).thenReturn(expiry);
 
             SignInResponse response = authService.signIn(request);
 
@@ -141,11 +142,13 @@ class AuthServiceImplTest {
             Date newAccessExpiry = new Date(System.currentTimeMillis() + 900_000L);
             Date newRefreshExpiry = new Date(System.currentTimeMillis() + 604_800_000L);
 
-            when(refreshTokenService.verifyAndRotate("old.refresh.token")).thenReturn(sampleUser);
-            when(jwtUtils.generateToken(any(CustomUserDetails.class))).thenReturn("new.access.token");
+            when(refreshTokenService.verifyAndRotate("old.refresh.token"))
+                    .thenReturn(new RotatedSession(sampleUser, "fam-1"));
+            when(jwtUtils.generateToken(any(CustomUserDetails.class), org.mockito.ArgumentMatchers.eq("fam-1")))
+                    .thenReturn("new.access.token");
             when(jwtUtils.extractExpiration("new.access.token")).thenReturn(newAccessExpiry);
-            when(refreshTokenService.createRefreshToken(sampleUser))
-                    .thenReturn(new IssuedRefreshToken("new.refresh.token", newRefreshExpiry));
+            when(refreshTokenService.createRefreshToken(sampleUser, "fam-1"))
+                    .thenReturn(new IssuedRefreshToken("new.refresh.token", newRefreshExpiry, "fam-1"));
 
             SignInResponse response = authService.refreshToken(new RefreshTokenRequest("old.refresh.token"));
 
