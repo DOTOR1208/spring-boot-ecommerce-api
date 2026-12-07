@@ -343,4 +343,54 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 new HttpEntity<>(createAuthHeaders(freshToken)), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
     }
+
+    @Test
+    @DisplayName("Reuse detection: replaying rotated refresh token revokes entire family without affecting other device sessions")
+    void refreshToken_ReuseAttack_RevokesEntireFamilyWithoutAffectingOtherSession() {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Ada Lovelace")
+                .userName("ada_reuse")
+                .email("ada_reuse@example.com")
+                .password("Analytical123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("ada_reuse")
+                .password("Analytical123!")
+                .build();
+        JsonNode deviceAData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class).getBody().get("data");
+        JsonNode deviceBData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class).getBody().get("data");
+
+        String rt1A = deviceAData.get("refreshToken").asText();
+        String atB = deviceBData.get("token").asText();
+        String rtB = deviceBData.get("refreshToken").asText();
+
+        // Device A rotates RT1_A -> (AT2_A, RT2_A)
+        JsonNode rotatedData = restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(rt1A), JsonNode.class).getBody().get("data");
+        String at2A = rotatedData.get("token").asText();
+        String rt2A = rotatedData.get("refreshToken").asText();
+
+        // Replay attack using old RT1_A -> triggers family revocation
+        ResponseEntity<JsonNode> reuseAttempt = restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(rt1A), JsonNode.class);
+        assertThat(reuseAttempt.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+
+        // Device A's newest RT2_A and AT2_A are both invalidated immediately
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(rt2A), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(at2A)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        // Device B's independent family remains completely unaffected
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(atB)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(rtB), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+    }
 }

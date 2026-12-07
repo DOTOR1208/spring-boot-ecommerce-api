@@ -92,4 +92,27 @@ class RedisTokenBlacklistServiceTest {
         assertTrue(blacklistService.isIssuedBeforeRevocation("alice", 1000L));
         assertFalse(blacklistService.isIssuedBeforeRevocation("alice", 3000L));
     }
+
+    @Test
+    @DisplayName("revokeFamily - Stores revoked family key in Redis with Access Token TTL")
+    void revokeFamily_StoresKeyWithAccessTokenTtl() {
+        ReflectionTestUtils.setField(blacklistService, "jwtDurationSeconds", 900L);
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+
+        blacklistService.revokeFamily("fam-123");
+
+        verify(valueOperations).set(
+                "auth:revoked-family:fam-123",
+                "1",
+                Duration.ofSeconds(900L));
+    }
+
+    @Test
+    @DisplayName("isFamilyRevoked - Returns true when family key exists in Redis")
+    void isFamilyRevoked_KeyExists_ReturnsTrue() {
+        when(redisTemplate.hasKey("auth:revoked-family:fam-123")).thenReturn(true);
+
+        assertTrue(blacklistService.isFamilyRevoked("fam-123"));
+        assertFalse(blacklistService.isFamilyRevoked(null));
+    }
 }

@@ -31,12 +31,16 @@ public class JwtUtils {
     private long jwtDuration;
 
     public String generateToken(final CustomUserDetails user) {
+        return generateToken(user, null);
+    }
+
+    public String generateToken(final CustomUserDetails user, final String familyId) {
         Map<String, Object> claims = new HashMap<>();
         long nowMillis = System.currentTimeMillis();
         Date now = new Date(nowMillis);
         Date expirationDate = new Date(nowMillis + 1000L * jwtDuration);
 
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .claims(claims)
                 .id(UUID.randomUUID().toString())
                 .subject(user.getUsername())
@@ -44,8 +48,13 @@ public class JwtUtils {
                 .claim("iatMs", nowMillis)
                 .issuedAt(now)
                 .expiration(expirationDate)
-                .signWith(getSignKey())
-                .compact();
+                .signWith(getSignKey());
+
+        if (familyId != null) {
+            builder.claim("fid", familyId);
+        }
+
+        return builder.compact();
     }
 
     private SecretKey getSignKey() {
@@ -75,6 +84,7 @@ public class JwtUtils {
         return new JwtPayload(
                 claims.getId(),
                 claims.getSubject(),
+                claims.get("fid", String.class),
                 claims.getIssuedAt(),
                 issuedAtMillis,
                 claims.getExpiration()
