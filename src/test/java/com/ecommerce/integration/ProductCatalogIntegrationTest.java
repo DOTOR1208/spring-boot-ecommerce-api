@@ -6,18 +6,26 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
+import com.ecommerce.dto.request.CartRequestDto;
 import com.ecommerce.dto.request.ProductRequestDto;
+import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.model.Product;
 import com.fasterxml.jackson.databind.JsonNode;
 
 @DisplayName("Product Catalog Full Integration Tests (MySQL Testcontainers)")
 class ProductCatalogIntegrationTest extends BaseIntegrationTest {
+
+    @Autowired
+    private CacheManager cacheManager;
 
     @Test
     @DisplayName("Admin create product: persists in real MySQL and returns 200 OK")
@@ -180,5 +188,89 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().get("operationType").asText()).isEqualTo("SUCCESS");
         assertThat(response.getBody().get("data").get("content")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Redis Cache-Aside: caches product on first GET (miss -> hit) and evicts on PUT update")
+    void productCache_MissThenHitAndEvictOnUpdate() {
+        String adminToken = createAdminAndGetToken("admin_cache_1");
+        HttpHeaders headers = createAuthHeaders(adminToken);
+
+        ProductRequestDto createReq = ProductRequestDto.builder()
+                .name("Keychron Q1 Pro")
+                .itemCode(7010)
+                .stock(20)
+                .price(199.0)
+                .build();
+        JsonNode created = restTemplate.postForEntity("/api/products", new HttpEntity<>(createReq, headers), JsonNode.class)
+                .getBody().get("data");
+        Integer productId = created.get("id").asInt();
+
+        Cache productCache = cacheManager.getCache("product");
+        assertThat(productCache).isNotNull();
+        assertThat(productCache.get(productId)).isNull();
+
+        // First GET -> Cache Miss -> populates Redis
+        ResponseEntity<JsonNode> firstGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(firstGet.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(firstGet.getBody().get("data").get("price").asDouble()).isEqualTo(199.0);
+        assertThat(productCache.get(productId, ProductResponseDto.class)).isNotNull();
+
+        // Second GET -> Cache Hit (served from Redis)
+        ResponseEntity<JsonNode> secondGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(secondGet.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(secondGet.getBody().get("data").get("price").asDouble()).isEqualTo(199.0);
+
+        // Update product -> Evicts Redis cache
+        ProductRequestDto updateReq = ProductRequestDto.builder()
+                .name("Keychron Q1 Pro V2")
+                .itemCode(7010)
+                .stock(20)
+                .price(229.0)
+                .build();
+        restTemplate.exchange("/api/products/" + productId, HttpMethod.PUT, new HttpEntity<>(updateReq, headers), JsonNode.class);
+        assertThat(productCache.get(productId)).isNull();
+
+        // Next GET -> fetches fresh value from MySQL and re-caches
+        ResponseEntity<JsonNode> thirdGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(thirdGet.getBody().get("data").get("price").asDouble()).isEqualTo(229.0);
+        assertThat(productCache.get(productId, ProductResponseDto.class).getPrice()).isEqualTo(229.0);
+    }
+
+    @Test
+    @DisplayName("Redis Cache Eviction: checkout evicts product cache so stock reflects updated DB quantity")
+    void checkout_EvictsProductCacheToPreventStaleStock() {
+        String adminToken = createAdminAndGetToken("admin_cache_checkout");
+        ProductRequestDto createReq = ProductRequestDto.builder()
+                .name("Logitech MX Master 3S")
+                .itemCode(7011)
+                .stock(10)
+                .price(99.0)
+                .build();
+        Integer productId = restTemplate.postForEntity(
+                "/api/products",
+                new HttpEntity<>(createReq, createAuthHeaders(adminToken)),
+                JsonNode.class
+        ).getBody().get("data").get("id").asInt();
+
+        // Warm up product cache with stock = 10
+        ResponseEntity<JsonNode> beforeCheckout = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(beforeCheckout.getBody().get("data").get("stock").asInt()).isEqualTo(10);
+
+        // Regular user adds 2 units and checks out
+        String userToken = createUserAndGetToken("user_cache_checkout");
+        HttpHeaders userHeaders = createAuthHeaders(userToken);
+        restTemplate.postForEntity("/api/cart/items",
+                new HttpEntity<>(CartRequestDto.builder().productId(productId).quantity(2).build(), userHeaders),
+                JsonNode.class);
+        ResponseEntity<JsonNode> checkoutRes = restTemplate.postForEntity(
+                "/api/orders/checkout",
+                new HttpEntity<>(userHeaders),
+                JsonNode.class);
+        assertThat(checkoutRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // Product GET must return fresh stock = 8 (not stale cached 10)
+        ResponseEntity<JsonNode> afterCheckout = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(afterCheckout.getBody().get("data").get("stock").asInt()).isEqualTo(8);
     }
 }
