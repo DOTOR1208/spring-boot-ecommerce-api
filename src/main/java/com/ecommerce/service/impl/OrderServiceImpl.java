@@ -3,6 +3,9 @@ package com.ecommerce.service.impl;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,6 +39,7 @@ public class OrderServiceImpl implements OrderService {
     private final CartRepository cartRepository;
     private final ProductRepository productRepository;
     private final OrderMapper orderMapper;
+    private final ObjectProvider<CacheManager> cacheManagerProvider;
 
     @Override
     @Transactional
@@ -88,8 +92,27 @@ public class OrderServiceImpl implements OrderService {
         cart.getCartItems().clear();
         this.cartRepository.save(cart);
 
+        evictProductCaches(orderItems);
+
         log.info("Checkout completed successfully for user '{}'. Order ID: {}", user.getUserName(), savedOrder.getId());
         return this.orderMapper.toSummaryDTO(savedOrder);
+    }
+
+    private void evictProductCaches(final List<OrderItem> orderItems) {
+        CacheManager cacheManager = this.cacheManagerProvider != null
+                ? this.cacheManagerProvider.getIfAvailable()
+                : null;
+        if (cacheManager == null) {
+            return;
+        }
+        Cache productCache = cacheManager.getCache("product");
+        if (productCache != null) {
+            orderItems.forEach(item -> productCache.evict(item.getProduct().getId()));
+        }
+        Cache productsCache = cacheManager.getCache("products");
+        if (productsCache != null) {
+            productsCache.evict("all");
+        }
     }
 
     @Override

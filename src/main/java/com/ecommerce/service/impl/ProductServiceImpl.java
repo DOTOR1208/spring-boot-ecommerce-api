@@ -2,6 +2,9 @@ package com.ecommerce.service.impl;
 
 import java.util.List;
 
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -28,6 +31,7 @@ public class ProductServiceImpl implements ProductService {
     private final ProductMapper productMapper;
 
     @Override
+    @Cacheable(value = "products", key = "'all'")
     public List<ProductResponseDto> getAllProducts() {
         log.info("Fetching all products");
         return this.productMapper.toDTOs(this.productRepository.findAll());
@@ -41,6 +45,7 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    @Cacheable(value = "product", key = "#id")
     public ProductResponseDto getProductById(final Integer id) {
         log.info("Fetching product by ID: {}", id);
         Product product = this.productRepository.findById(id)
@@ -50,6 +55,7 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
+    @CacheEvict(value = "products", key = "'all'")
     public ProductResponseDto createProduct(final ProductRequestDto request) {
         log.info("Creating product with name: '{}', itemCode: {}", request.getName(), request.getItemCode());
 
@@ -67,6 +73,10 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(value = "product", key = "#id"),
+            @CacheEvict(value = "products", key = "'all'")
+    })
     public ProductResponseDto updateProduct(final Integer id, final ProductRequestDto request) {
         log.info("Updating product with ID: {}", id);
 
@@ -87,6 +97,10 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(value = "product", key = "#id"),
+            @CacheEvict(value = "products", key = "'all'")
+    })
     public void deleteProduct(final Integer id) {
         log.info("Deleting product with ID: {}", id);
 
