@@ -242,7 +242,7 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
     void checkout_EvictsProductCacheToPreventStaleStock() {
         String adminToken = createAdminAndGetToken("admin_cache_checkout");
         ProductRequestDto createReq = ProductRequestDto.builder()
-                .name("Logitech MX Master 3S")
+                .name("Logitech MX Anywhere 3S Cache")
                 .itemCode(7011)
                 .stock(10)
                 .price(99.0)
