@@ -20,5 +20,7 @@ public interface RefreshTokenService {
 
     void revokeToken(String rawToken);
 
+    void revokeFamilyById(String familyId);
+
     void revokeAllUserRefreshTokens(User user);
 }

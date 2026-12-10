@@ -208,6 +208,7 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 JsonNode.class
         );
         String jwtToken = signInResponse.getBody().get("data").get("token").asText();
+        String refreshToken = signInResponse.getBody().get("data").get("refreshToken").asText();
         HttpEntity<Void> authEntity = new HttpEntity<>(createAuthHeaders(jwtToken));
 
         ResponseEntity<JsonNode> profileBeforeLogout = restTemplate.exchange(
@@ -233,6 +234,14 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 JsonNode.class
         );
         assertThat(profileAfterLogout.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        // Even without sending refreshToken in logout body, the session's refresh token must also be revoked
+        ResponseEntity<JsonNode> refreshAfterLogout = restTemplate.postForEntity(
+                "/api/auth/refresh",
+                new RefreshTokenRequest(refreshToken),
+                JsonNode.class
+        );
+        assertThat(refreshAfterLogout.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test
@@ -392,5 +401,43 @@ class AuthIntegrationTest extends BaseIntegrationTest {
         assertThat(restTemplate.postForEntity("/api/auth/refresh",
                 new RefreshTokenRequest(rtB), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    @DisplayName("Soft-delete revocation: admin soft-deleting user immediately invalidates active access and refresh tokens")
+    void deleteUser_SoftDeletedUser_RejectsActiveAccessAndRefreshTokens() {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Soft Delete Target")
+                .userName("target_soft_del")
+                .email("target_soft_del@example.com")
+                .password("TargetPass123!")
+                .build();
+        Integer userId = restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class)
+                .getBody().get("data").get("id").asInt();
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("target_soft_del")
+                .password("TargetPass123!")
+                .build();
+        JsonNode signInData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                .getBody().get("data");
+        String accessToken = signInData.get("token").asText();
+        String refreshToken = signInData.get("refreshToken").asText();
+
+        String adminToken = createAdminAndGetToken("admin_soft_del");
+        ResponseEntity<JsonNode> deleteRes = restTemplate.exchange(
+                "/api/users/" + userId,
+                HttpMethod.DELETE,
+                new HttpEntity<>(createAuthHeaders(adminToken)),
+                JsonNode.class
+        );
+        assertThat(deleteRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(accessToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(refreshToken), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
     }
 }

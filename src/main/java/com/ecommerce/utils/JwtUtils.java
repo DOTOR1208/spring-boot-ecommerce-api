@@ -119,6 +119,7 @@ public class JwtUtils {
     public boolean isTokenValid(final JwtPayload payload, final UserDetails userDetails) {
         return payload.username() != null
                 && payload.username().equals(userDetails.getUsername())
+                && userDetails.isEnabled()
                 && !payload.isExpired();
     }
 }

@@ -149,6 +149,9 @@ public class AuthServiceImpl implements AuthService {
             String token = authorizationHeader.substring(7);
             JwtPayload payload = this.jwtUtils.parseToken(token);
             this.tokenBlacklistService.blacklistToken(payload.jti(), payload.getRemainingExpirationMillis());
+            if (StringUtils.hasText(payload.familyId())) {
+                this.refreshTokenService.revokeFamilyById(payload.familyId());
+            }
         } else {
             log.warn("Logout called without a valid Bearer token");
         }

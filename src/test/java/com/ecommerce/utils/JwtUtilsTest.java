@@ -160,4 +160,21 @@ class JwtUtilsTest {
 
         assertTrue(remaining > 0);
     }
+
+    @Test
+    @DisplayName("validateToken - When user is soft-deleted (disabled), should return false")
+    void validateToken_DisabledUser_ReturnsFalse() {
+        String token = jwtUtils.generateToken(userDetails);
+
+        User deletedUser = User.builder()
+                .id(1)
+                .userName("johndoe")
+                .password("encoded_pass")
+                .roles(List.of())
+                .deleted(true)
+                .build();
+        UserDetails disabledUserDetails = new CustomUserDetails(deletedUser);
+
+        assertFalse(jwtUtils.validateToken(token, disabledUserDetails));
+    }
 }

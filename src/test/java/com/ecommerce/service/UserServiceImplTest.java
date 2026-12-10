@@ -370,6 +370,8 @@ class UserServiceImplTest {
 
             assertTrue(sampleUser.isDeleted());
             verify(userRepository, times(1)).save(sampleUser);
+            verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
+            verify(tokenBlacklistService, times(1)).revokeAllUserTokens("johndoe");
         }
 
         @Test

@@ -106,11 +106,19 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         }
         String tokenHash = sha256Hex(rawToken);
         this.refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
-            String familyId = token.getFamilyId();
-            this.refreshTokenRepository.revokeAllByFamilyId(familyId);
-            this.tokenBlacklistService.revokeFamily(familyId);
-            log.info("Revoked refresh token family '{}' for user '{}'", familyId, token.getUser().getUserName());
+            revokeFamilyById(token.getFamilyId());
         });
+    }
+
+    @Override
+    @Transactional
+    public void revokeFamilyById(final String familyId) {
+        if (!StringUtils.hasText(familyId)) {
+            return;
+        }
+        int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
+        this.tokenBlacklistService.revokeFamily(familyId);
+        log.info("Revoked {} refresh token(s) and active access tokens for family '{}'", revokedCount, familyId);
     }
 
     @Override
