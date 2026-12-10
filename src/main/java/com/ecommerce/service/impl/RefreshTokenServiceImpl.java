@@ -100,11 +100,11 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
 
     @Override
     @Transactional
-    public void revokeToken(final String rawToken) {
-        if (!StringUtils.hasText(rawToken)) {
+    public void revokeSessionByRefreshToken(final String rawRefreshToken) {
+        if (!StringUtils.hasText(rawRefreshToken)) {
             return;
         }
-        String tokenHash = sha256Hex(rawToken);
+        String tokenHash = sha256Hex(rawRefreshToken);
         this.refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
             revokeFamilyById(token.getFamilyId());
         });

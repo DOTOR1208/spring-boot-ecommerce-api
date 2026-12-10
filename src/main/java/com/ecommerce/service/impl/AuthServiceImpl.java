@@ -157,7 +157,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         if (request != null && StringUtils.hasText(request.getRefreshToken())) {
-            this.refreshTokenService.revokeToken(request.getRefreshToken());
+            this.refreshTokenService.revokeSessionByRefreshToken(request.getRefreshToken());
         }
     }
 }

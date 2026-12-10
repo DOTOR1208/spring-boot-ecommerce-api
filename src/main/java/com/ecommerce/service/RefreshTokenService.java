@@ -18,7 +18,7 @@ public interface RefreshTokenService {
 
     RotatedSession verifyAndRotate(String rawToken);
 
-    void revokeToken(String rawToken);
+    void revokeSessionByRefreshToken(String rawRefreshToken);
 
     void revokeFamilyById(String familyId);
 
