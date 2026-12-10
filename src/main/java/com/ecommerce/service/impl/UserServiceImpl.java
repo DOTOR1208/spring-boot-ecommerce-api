@@ -150,7 +150,9 @@ public class UserServiceImpl implements UserService {
 
         user.setDeleted(true);
         this.userRepository.save(user);
-        log.info("User with ID: {} successfully marked as deleted", id);
+        this.refreshTokenService.revokeAllUserRefreshTokens(user);
+        this.tokenBlacklistService.revokeAllUserTokens(user.getUserName());
+        log.info("User with ID: {} successfully marked as deleted and sessions revoked", id);
     }
 
     @Override

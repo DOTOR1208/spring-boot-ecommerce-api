@@ -3,6 +3,8 @@ package com.ecommerce.security;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -196,6 +198,25 @@ class JwtAuthenticationFilterTest {
         filter.doFilter(request, response, filterChain);
 
         assertNull(SecurityContextHolder.getContext().getAuthentication());
+        verify(filterChain, times(1)).doFilter(request, response);
+    }
+
+    @Test
+    @DisplayName("doFilter - When downstream filter throws on blacklisted token, calls doFilter only once and propagates")
+    void doFilter_BlacklistedTokenAndDownstreamThrows_CallsDoFilterOnceAndPropagates() throws ServletException, IOException {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer blacklisted.jwt.token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = mock(MockFilterChain.class);
+
+        long now = System.currentTimeMillis();
+        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", "fam-1", new Date(now), now, new Date(now + 60_000L));
+        when(jwtUtils.parseToken("blacklisted.jwt.token")).thenReturn(payload);
+        when(tokenBlacklistService.isTokenBlacklisted("jti-revoked")).thenReturn(true);
+        doThrow(new ServletException("Downstream error")).when(filterChain).doFilter(request, response);
+
+        assertThrows(ServletException.class, () -> filter.doFilter(request, response, filterChain));
+
         verify(filterChain, times(1)).doFilter(request, response);
     }
 }

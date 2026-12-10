@@ -141,4 +141,25 @@ class RefreshTokenServiceImplTest {
 
         verify(refreshTokenRepository).revokeAllActiveByUser(sampleUser);
     }
+
+    @Test
+    @DisplayName("revokeSessionByRefreshToken - Revokes entire token family in MySQL and Redis")
+    void revokeSessionByRefreshToken_ValidToken_RevokesFamily() {
+        RefreshToken existing = RefreshToken.builder()
+                .id(10L)
+                .tokenHash("any")
+                .familyId("fam-logout")
+                .user(sampleUser)
+                .expiryDate(Instant.now().plusSeconds(3600))
+                .revoked(false)
+                .createdAt(Instant.now())
+                .build();
+
+        when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(existing));
+
+        refreshTokenService.revokeSessionByRefreshToken("raw-refresh-token");
+
+        verify(refreshTokenRepository).revokeAllByFamilyId("fam-logout");
+        verify(tokenBlacklistService).revokeFamily("fam-logout");
+    }
 }
