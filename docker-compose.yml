@@ -19,12 +19,28 @@ services:
       retries: 5
       start_period: 30s
 
-  ecommerce-redis:
+  ecommerce-redis-auth:
     image: redis:7-alpine
-    container_name: ecommerce-redis
+    container_name: ecommerce-redis-auth
     restart: unless-stopped
+    command: redis-server --maxmemory 128mb --maxmemory-policy noeviction --appendonly yes
     ports:
       - "6379:6379"
+    networks:
+      - ecommerce-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ecommerce-redis-cache:
+    image: redis:7-alpine
+    container_name: ecommerce-redis-cache
+    restart: unless-stopped
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6380:6379"
     networks:
       - ecommerce-net
     healthcheck:
@@ -40,7 +56,9 @@ services:
     depends_on:
       ecommerce-db:
         condition: service_healthy
-      ecommerce-redis:
+      ecommerce-redis-auth:
+        condition: service_healthy
+      ecommerce-redis-cache:
         condition: service_healthy
     ports:
       - "8081:8081"
@@ -48,8 +66,10 @@ services:
       - .env
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://ecommerce-db:3306/ecommerce_db?createDatabaseIfNotExist=true
-      SPRING_DATA_REDIS_HOST: ecommerce-redis
-      SPRING_DATA_REDIS_PORT: 6379
+      REDIS_HOST: ecommerce-redis-cache
+      REDIS_PORT: 6379
+      REDIS_AUTH_HOST: ecommerce-redis-auth
+      REDIS_AUTH_PORT: 6379
     networks:
       - ecommerce-net
 

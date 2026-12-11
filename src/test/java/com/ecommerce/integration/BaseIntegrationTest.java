@@ -34,7 +34,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public abstract class BaseIntegrationTest {
 
     protected static final MySQLContainer<?> MYSQL_CONTAINER;
-    protected static final GenericContainer<?> REDIS_CONTAINER;
+    protected static final GenericContainer<?> REDIS_AUTH_CONTAINER;
+    protected static final GenericContainer<?> REDIS_CACHE_CONTAINER;
 
     static {
         MYSQL_CONTAINER = new MySQLContainer<>("mysql:8.0.36")
@@ -43,9 +44,15 @@ public abstract class BaseIntegrationTest {
                 .withPassword("testpass");
         MYSQL_CONTAINER.start();
 
-        REDIS_CONTAINER = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+        REDIS_AUTH_CONTAINER = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+                .withCommand("redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction")
                 .withExposedPorts(6379);
-        REDIS_CONTAINER.start();
+        REDIS_AUTH_CONTAINER.start();
+
+        REDIS_CACHE_CONTAINER = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+                .withCommand("redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru")
+                .withExposedPorts(6379);
+        REDIS_CACHE_CONTAINER.start();
     }
 
     @DynamicPropertySource
@@ -57,8 +64,10 @@ public abstract class BaseIntegrationTest {
         registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
         registry.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.MySQLDialect");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "update");
-        registry.add("spring.data.redis.host", REDIS_CONTAINER::getHost);
-        registry.add("spring.data.redis.port", () -> REDIS_CONTAINER.getMappedPort(6379));
+        registry.add("spring.data.redis.host", REDIS_CACHE_CONTAINER::getHost);
+        registry.add("spring.data.redis.port", () -> REDIS_CACHE_CONTAINER.getMappedPort(6379));
+        registry.add("app.redis.auth.host", REDIS_AUTH_CONTAINER::getHost);
+        registry.add("app.redis.auth.port", () -> REDIS_AUTH_CONTAINER.getMappedPort(6379));
     }
 
     @Autowired
