@@ -302,7 +302,7 @@ class UserServiceImplTest {
             assertEquals("new_encoded_pass", sampleUser.getPassword());
             verify(userRepository, times(1)).save(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).revokeAllUserTokens("johndoe");
+            verify(tokenBlacklistService, times(1)).revokeAllUserAccessTokens("johndoe");
         }
 
         @Test
@@ -371,7 +371,7 @@ class UserServiceImplTest {
             assertTrue(sampleUser.isDeleted());
             verify(userRepository, times(1)).save(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).revokeAllUserTokens("johndoe");
+            verify(tokenBlacklistService, times(1)).revokeAllUserAccessTokens("johndoe");
         }
 
         @Test

@@ -19,6 +19,8 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -31,6 +33,9 @@ import com.ecommerce.dto.response.SignInResponse;
 import com.ecommerce.dto.response.UserResponseDto;
 import com.ecommerce.exception.UserAlreadyExistException;
 import com.ecommerce.handler.GlobalExceptionHandler;
+import com.ecommerce.model.Role;
+import com.ecommerce.model.User;
+import com.ecommerce.security.CustomUserDetails;
 import com.ecommerce.service.AuthService;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.JwtUtils;
@@ -228,14 +233,57 @@ class AuthControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/auth/logout - Delegates Authorization header to AuthService and returns 200 OK")
+    @DisplayName("POST /api/auth/logout - Revokes session using LogoutRequest and returns 200 OK")
     void logout_Success() throws Exception {
+        LogoutRequest request = new LogoutRequest("valid.refresh.token");
+
         mockMvc.perform(post("/api/auth/logout")
-                        .header("Authorization", "Bearer valid.jwt.token"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.operationType").value("SUCCESS"))
                 .andExpect(jsonPath("$.data").value("Logged out successfully"));
 
-        verify(authService).logout("Bearer valid.jwt.token", null);
+        verify(authService).logout(any(LogoutRequest.class));
+    }
+
+    @Test
+    @DisplayName("POST /api/auth/logout - When refreshToken is blank, returns 400 Bad Request")
+    void logout_BlankRefreshToken_Returns400() throws Exception {
+        LogoutRequest request = new LogoutRequest("");
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.operationType").value("FAILURE"));
+
+        verify(authService, never()).logout(any(LogoutRequest.class));
+    }
+
+    @Test
+    @DisplayName("POST /api/auth/logout-all - Delegates authenticated user to AuthService and returns 200 OK")
+    void logoutAll_Success() throws Exception {
+        User user = User.builder()
+                .id(1)
+                .userName("alice")
+                .password("encoded")
+                .roles(List.of(Role.builder().id(1).name("USER").build()))
+                .deleted(false)
+                .build();
+        CustomUserDetails userDetails = new CustomUserDetails(user);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities()));
+
+        try {
+            mockMvc.perform(post("/api/auth/logout-all"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.operationType").value("SUCCESS"))
+                    .andExpect(jsonPath("$.data").value("Logged out from all devices successfully"));
+
+            verify(authService).logoutAll("alice");
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 }

@@ -70,12 +70,12 @@ class RedisTokenBlacklistServiceTest {
     }
 
     @Test
-    @DisplayName("revokeAllUserTokens - Stores revocation timestamp in Redis with JWT duration TTL")
-    void revokeAllUserTokens_StoresTimestampInRedis() {
+    @DisplayName("revokeAllUserAccessTokens - Stores revocation timestamp in Redis with JWT duration TTL")
+    void revokeAllUserAccessTokens_StoresTimestampInRedis() {
         ReflectionTestUtils.setField(blacklistService, "jwtDurationSeconds", 900L);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
-        blacklistService.revokeAllUserTokens("alice");
+        blacklistService.revokeAllUserAccessTokens("alice");
 
         verify(valueOperations).set(
                 org.mockito.ArgumentMatchers.eq("auth:revoked-before:alice"),

@@ -106,6 +106,10 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         }
         String tokenHash = sha256Hex(rawRefreshToken);
         this.refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
+            if (token.isRevoked() || token.getExpiryDate().isBefore(Instant.now())) {
+                log.debug("Refresh token in family '{}' is already revoked or expired; skipping", token.getFamilyId());
+                return;
+            }
             revokeFamilyById(token.getFamilyId());
         });
     }

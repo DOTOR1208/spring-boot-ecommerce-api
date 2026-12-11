@@ -162,4 +162,25 @@ class RefreshTokenServiceImplTest {
         verify(refreshTokenRepository).revokeAllByFamilyId("fam-logout");
         verify(tokenBlacklistService).revokeFamily("fam-logout");
     }
+
+    @Test
+    @DisplayName("revokeSessionByRefreshToken - Is idempotent when token is already revoked")
+    void revokeSessionByRefreshToken_AlreadyRevoked_DoesNotReRevoke() {
+        RefreshToken alreadyRevoked = RefreshToken.builder()
+                .id(10L)
+                .tokenHash("any")
+                .familyId("fam-logout")
+                .user(sampleUser)
+                .expiryDate(Instant.now().plusSeconds(3600))
+                .revoked(true)
+                .createdAt(Instant.now())
+                .build();
+
+        when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(alreadyRevoked));
+
+        refreshTokenService.revokeSessionByRefreshToken("raw-refresh-token");
+
+        org.mockito.Mockito.verify(refreshTokenRepository, org.mockito.Mockito.never()).revokeAllByFamilyId(any());
+        org.mockito.Mockito.verify(tokenBlacklistService, org.mockito.Mockito.never()).revokeFamily(any());
+    }
 }

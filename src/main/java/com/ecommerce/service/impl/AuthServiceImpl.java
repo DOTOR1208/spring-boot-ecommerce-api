@@ -28,7 +28,6 @@ import com.ecommerce.model.User;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
-import com.ecommerce.security.JwtPayload;
 import com.ecommerce.service.AuthService;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
@@ -144,20 +143,20 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     @Transactional
-    public void logout(final String authorizationHeader, final LogoutRequest request) {
-        if (StringUtils.hasText(authorizationHeader) && authorizationHeader.startsWith("Bearer ")) {
-            String token = authorizationHeader.substring(7);
-            JwtPayload payload = this.jwtUtils.parseToken(token);
-            this.tokenBlacklistService.blacklistToken(payload.jti(), payload.getRemainingExpirationMillis());
-            if (StringUtils.hasText(payload.familyId())) {
-                this.refreshTokenService.revokeFamilyById(payload.familyId());
-            }
-        } else {
-            log.warn("Logout called without a valid Bearer token");
-        }
+    public void logout(final LogoutRequest request) {
+        this.refreshTokenService.revokeSessionByRefreshToken(request.getRefreshToken());
+    }
 
-        if (request != null && StringUtils.hasText(request.getRefreshToken())) {
-            this.refreshTokenService.revokeSessionByRefreshToken(request.getRefreshToken());
-        }
+    @Override
+    @Transactional
+    public void logoutAll(final String username) {
+        User user = this.userRepository.findByUserName(username)
+                .filter(u -> !u.isDeleted())
+                .orElseThrow(() -> new UserNotFoundException(
+                        String.format("User not found with username: %s", username)));
+
+        this.refreshTokenService.revokeAllUserRefreshTokens(user);
+        this.tokenBlacklistService.revokeAllUserAccessTokens(username);
+        log.info("Revoked all active sessions for user '{}'", username);
     }
 }

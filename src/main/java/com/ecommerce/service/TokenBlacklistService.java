@@ -6,7 +6,7 @@ public interface TokenBlacklistService {
 
     boolean isTokenBlacklisted(String jti);
 
-    void revokeAllUserTokens(String username);
+    void revokeAllUserAccessTokens(String username);
 
     boolean isIssuedBeforeRevocation(String username, long issuedAtMillis);
 

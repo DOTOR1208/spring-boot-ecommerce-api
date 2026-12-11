@@ -47,7 +47,7 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
     }
 
     @Override
-    public void revokeAllUserTokens(final String username) {
+    public void revokeAllUserAccessTokens(final String username) {
         if (!StringUtils.hasText(username) || this.jwtDurationSeconds <= 0) {
             return;
         }
