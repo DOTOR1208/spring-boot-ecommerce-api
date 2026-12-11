@@ -15,5 +15,5 @@ public interface AuthService {
 
     UserResponseDto signUp(SignUpRequest request);
 
-    void logout(String authorizationHeader, LogoutRequest request);
+    void logout(LogoutRequest request);
 }

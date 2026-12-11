@@ -158,6 +158,14 @@ class AuthServiceImplTest {
         }
 
         @Test
+        @DisplayName("logout - Revokes session via RefreshTokenService")
+        void logout_DelegatesToRefreshTokenService() {
+            authService.logout(new LogoutRequest("valid.refresh.token"));
+
+            verify(refreshTokenService, times(1)).revokeSessionByRefreshToken("valid.refresh.token");
+        }
+
+        @Test
         @DisplayName("signIn - When authentication fails, should propagate BadCredentialsException")
         void signIn_BadCredentials_ThrowsException() {
             SignInRequest request = SignInRequest.builder()

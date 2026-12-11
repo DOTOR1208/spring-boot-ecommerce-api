@@ -13,6 +13,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.LogoutRequest;
 import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
@@ -188,8 +189,8 @@ class AuthIntegrationTest extends BaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("Logout blacklists JWT in Redis and rejects subsequent requests with 401 Unauthorized")
-    void logout_ValidBearerToken_BlacklistsTokenInRedisAndRejectsReuse() {
+    @DisplayName("Logout with refresh token: revokes session family idempotently without requiring access token")
+    void logout_ValidRefreshToken_RevokesSessionIdempotentlyWithoutAccessToken() {
         SignUpRequest user = SignUpRequest.builder()
                 .name("Frank Castle")
                 .userName("frank_logout")
@@ -202,46 +203,47 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 .userName("frank_logout")
                 .password("Punisher123!")
                 .build();
-        ResponseEntity<JsonNode> signInResponse = restTemplate.postForEntity(
-                "/api/auth/signin",
-                signInRequest,
-                JsonNode.class
-        );
-        String jwtToken = signInResponse.getBody().get("data").get("token").asText();
-        String refreshToken = signInResponse.getBody().get("data").get("refreshToken").asText();
-        HttpEntity<Void> authEntity = new HttpEntity<>(createAuthHeaders(jwtToken));
+        JsonNode deviceAData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                .getBody().get("data");
+        JsonNode deviceBData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                .getBody().get("data");
+
+        String accessTokenA = deviceAData.get("token").asText();
+        String refreshTokenA = deviceAData.get("refreshToken").asText();
+        String accessTokenB = deviceBData.get("token").asText();
+        HttpEntity<Void> authEntityA = new HttpEntity<>(createAuthHeaders(accessTokenA));
 
         ResponseEntity<JsonNode> profileBeforeLogout = restTemplate.exchange(
-                "/api/users/me",
-                HttpMethod.GET,
-                authEntity,
-                JsonNode.class
-        );
+                "/api/users/me", HttpMethod.GET, authEntityA, JsonNode.class);
         assertThat(profileBeforeLogout.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        ResponseEntity<JsonNode> logoutResponse = restTemplate.exchange(
+        // Logout with ONLY refreshToken in body (no Authorization header)
+        ResponseEntity<JsonNode> logoutResponse = restTemplate.postForEntity(
                 "/api/auth/logout",
-                HttpMethod.POST,
-                authEntity,
+                new LogoutRequest(refreshTokenA),
                 JsonNode.class
         );
         assertThat(logoutResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        ResponseEntity<JsonNode> profileAfterLogout = restTemplate.exchange(
-                "/api/users/me",
-                HttpMethod.GET,
-                authEntity,
+        // Idempotent second call still returns 200 OK
+        ResponseEntity<JsonNode> secondLogoutResponse = restTemplate.postForEntity(
+                "/api/auth/logout",
+                new LogoutRequest(refreshTokenA),
                 JsonNode.class
         );
-        assertThat(profileAfterLogout.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(secondLogoutResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // Even without sending refreshToken in logout body, the session's refresh token must also be revoked
-        ResponseEntity<JsonNode> refreshAfterLogout = restTemplate.postForEntity(
-                "/api/auth/refresh",
-                new RefreshTokenRequest(refreshToken),
-                JsonNode.class
-        );
-        assertThat(refreshAfterLogout.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        // Device A's access token & refresh token are both revoked
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET, authEntityA, JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(refreshTokenA), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        // Device B remains active
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(accessTokenB)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
     }
 
     @Test

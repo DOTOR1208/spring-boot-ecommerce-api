@@ -228,14 +228,31 @@ class AuthControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/auth/logout - Delegates Authorization header to AuthService and returns 200 OK")
+    @DisplayName("POST /api/auth/logout - Revokes session using LogoutRequest and returns 200 OK")
     void logout_Success() throws Exception {
+        LogoutRequest request = new LogoutRequest("valid.refresh.token");
+
         mockMvc.perform(post("/api/auth/logout")
-                        .header("Authorization", "Bearer valid.jwt.token"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.operationType").value("SUCCESS"))
                 .andExpect(jsonPath("$.data").value("Logged out successfully"));
 
-        verify(authService).logout("Bearer valid.jwt.token", null);
+        verify(authService).logout(any(LogoutRequest.class));
+    }
+
+    @Test
+    @DisplayName("POST /api/auth/logout - When refreshToken is blank, returns 400 Bad Request")
+    void logout_BlankRefreshToken_Returns400() throws Exception {
+        LogoutRequest request = new LogoutRequest("");
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.operationType").value("FAILURE"));
+
+        verify(authService, never()).logout(any(LogoutRequest.class));
     }
 }
