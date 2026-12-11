@@ -2,6 +2,7 @@ package com.ecommerce.service.impl;
 
 import java.time.Duration;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -9,12 +10,10 @@ import org.springframework.util.StringUtils;
 
 import com.ecommerce.service.TokenBlacklistService;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class RedisTokenBlacklistService implements TokenBlacklistService {
 
     private static final String BLACKLIST_KEY_PREFIX = "auth:blacklist:";
@@ -22,6 +21,11 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
     private static final String REVOKED_FAMILY_KEY_PREFIX = "auth:revoked-family:";
 
     private final StringRedisTemplate redisTemplate;
+
+    public RedisTokenBlacklistService(
+            @Qualifier("authStringRedisTemplate") final StringRedisTemplate redisTemplate) {
+        this.redisTemplate = redisTemplate;
+    }
 
     @Value("${jwt.duration:900}")
     private long jwtDurationSeconds;

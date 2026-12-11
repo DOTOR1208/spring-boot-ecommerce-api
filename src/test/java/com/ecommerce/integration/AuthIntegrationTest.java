@@ -6,6 +6,9 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -22,6 +25,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 @DisplayName("Authentication & Security Full Integration Tests (MySQL Testcontainers)")
 class AuthIntegrationTest extends BaseIntegrationTest {
+
+    @Autowired
+    @Qualifier("authStringRedisTemplate")
+    private StringRedisTemplate authRedisTemplate;
+
+    @Autowired
+    private StringRedisTemplate cacheRedisTemplate;
 
     @Test
     @DisplayName("Sign-up flow: should persist user in real MySQL and return 200 OK")
@@ -491,5 +501,8 @@ class AuthIntegrationTest extends BaseIntegrationTest {
         assertThat(restTemplate.postForEntity("/api/auth/refresh",
                 new RefreshTokenRequest(rtB), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        assertThat(authRedisTemplate.hasKey("auth:revoked-before:linus_logout_all")).isTrue();
+        assertThat(cacheRedisTemplate.hasKey("auth:revoked-before:linus_logout_all")).isFalse();
     }
 }
