@@ -108,7 +108,7 @@ public class UserServiceImpl implements UserService {
         user.setPassword(this.passwordEncoder.encode(request.getNewPassword()));
         this.userRepository.save(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        this.tokenBlacklistService.revokeAllUserTokens(username);
+        this.tokenBlacklistService.revokeAllUserAccessTokens(username);
         log.info("Password changed and all active sessions revoked for user: '{}'", username);
     }
 
@@ -151,7 +151,7 @@ public class UserServiceImpl implements UserService {
         user.setDeleted(true);
         this.userRepository.save(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        this.tokenBlacklistService.revokeAllUserTokens(user.getUserName());
+        this.tokenBlacklistService.revokeAllUserAccessTokens(user.getUserName());
         log.info("User with ID: {} successfully marked as deleted and sessions revoked", id);
     }
 
