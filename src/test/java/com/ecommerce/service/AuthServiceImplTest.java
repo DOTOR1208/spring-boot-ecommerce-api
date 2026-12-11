@@ -166,6 +166,17 @@ class AuthServiceImplTest {
         }
 
         @Test
+        @DisplayName("logoutAll - Revokes all refresh tokens and access tokens for user")
+        void logoutAll_ValidUser_RevokesAllSessions() {
+            when(userRepository.findByUserName("alice")).thenReturn(Optional.of(sampleUser));
+
+            authService.logoutAll("alice");
+
+            verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
+            verify(tokenBlacklistService, times(1)).revokeAllUserAccessTokens("alice");
+        }
+
+        @Test
         @DisplayName("signIn - When authentication fails, should propagate BadCredentialsException")
         void signIn_BadCredentials_ThrowsException() {
             SignInRequest request = SignInRequest.builder()

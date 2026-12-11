@@ -146,4 +146,17 @@ public class AuthServiceImpl implements AuthService {
     public void logout(final LogoutRequest request) {
         this.refreshTokenService.revokeSessionByRefreshToken(request.getRefreshToken());
     }
+
+    @Override
+    @Transactional
+    public void logoutAll(final String username) {
+        User user = this.userRepository.findByUserName(username)
+                .filter(u -> !u.isDeleted())
+                .orElseThrow(() -> new UserNotFoundException(
+                        String.format("User not found with username: %s", username)));
+
+        this.refreshTokenService.revokeAllUserRefreshTokens(user);
+        this.tokenBlacklistService.revokeAllUserAccessTokens(username);
+        log.info("Revoked all active sessions for user '{}'", username);
+    }
 }

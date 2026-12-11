@@ -442,4 +442,54 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 new RefreshTokenRequest(refreshToken), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
     }
+
+    @Test
+    @DisplayName("Logout-all: authenticated user revokes all active access and refresh tokens across all devices")
+    void logoutAll_AuthenticatedUser_RevokesAllDeviceSessions() {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Linus Torvalds")
+                .userName("linus_logout_all")
+                .email("linus_logout_all@example.com")
+                .password("KernelPass123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("linus_logout_all")
+                .password("KernelPass123!")
+                .build();
+        JsonNode deviceAData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                .getBody().get("data");
+        JsonNode deviceBData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                .getBody().get("data");
+
+        String atA = deviceAData.get("token").asText();
+        String rtA = deviceAData.get("refreshToken").asText();
+        String atB = deviceBData.get("token").asText();
+        String rtB = deviceBData.get("refreshToken").asText();
+
+        ResponseEntity<JsonNode> unauthLogoutAll = restTemplate.postForEntity("/api/auth/logout-all", null, JsonNode.class);
+        assertThat(unauthLogoutAll.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        ResponseEntity<JsonNode> logoutAllRes = restTemplate.exchange(
+                "/api/auth/logout-all",
+                HttpMethod.POST,
+                new HttpEntity<>(createAuthHeaders(atA)),
+                JsonNode.class
+        );
+        assertThat(logoutAllRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(atA)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(atB)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(rtA), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(rtB), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
 }
