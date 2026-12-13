@@ -74,28 +74,31 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             throw new BadRequestException("Refresh token must not be blank");
         }
 
+        Instant now = Instant.now();
         String tokenHash = sha256Hex(rawToken);
-        RefreshToken refreshToken = this.refreshTokenRepository.findByTokenHash(tokenHash)
+        int consumed = this.refreshTokenRepository.consumeActiveToken(tokenHash, now);
+
+        RefreshToken refreshToken = this.refreshTokenRepository.findByTokenHashWithUser(tokenHash)
                 .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
 
-        if (refreshToken.isRevoked()) {
+        if (consumed == 1) {
+            return new RotatedSession(refreshToken.getUser(), refreshToken.getFamilyId());
+        }
+
+        if (refreshToken.isRevoked() || refreshToken.getExpiryDate().isAfter(now)) {
             String familyId = refreshToken.getFamilyId();
-            log.warn("SECURITY ALERT: Refresh token reuse detected for user '{}' in family '{}'. Revoking entire token family.",
-                    refreshToken.getUser().getUserName(), familyId);
-            this.refreshTokenRepository.revokeAllByFamilyId(familyId);
-            this.tokenBlacklistService.revokeFamily(familyId);
+            if (revokeFamilyInternal(familyId)) {
+                log.warn("SECURITY ALERT: Refresh token reuse detected for user '{}' in family '{}'. Revoked entire token family.",
+                        refreshToken.getUser().getUserName(), familyId);
+            } else {
+                log.debug("Rejected duplicate refresh attempt on already-revoked family '{}' for user '{}'",
+                        familyId, refreshToken.getUser().getUserName());
+            }
             throw new BadRequestException("Refresh token reuse detected. Session revoked.");
         }
 
-        if (refreshToken.getExpiryDate().isBefore(Instant.now())) {
-            log.warn("Rejected expired refresh token for user '{}'", refreshToken.getUser().getUserName());
-            throw new BadRequestException("Refresh token has expired");
-        }
-
-        refreshToken.setRevoked(true);
-        this.refreshTokenRepository.save(refreshToken);
-
-        return new RotatedSession(refreshToken.getUser(), refreshToken.getFamilyId());
+        log.warn("Rejected expired refresh token for user '{}'", refreshToken.getUser().getUserName());
+        throw new BadRequestException("Refresh token has expired");
     }
 
     @Override
@@ -105,24 +108,38 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             return;
         }
         String tokenHash = sha256Hex(rawRefreshToken);
+        int consumed = this.refreshTokenRepository.consumeActiveToken(tokenHash, Instant.now());
+        if (consumed == 0) {
+            log.debug("Logout ignored: refresh token is invalid, expired, or already revoked");
+            return;
+        }
+
         this.refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
-            if (token.isRevoked() || token.getExpiryDate().isBefore(Instant.now())) {
-                log.debug("Refresh token in family '{}' is already revoked or expired; skipping", token.getFamilyId());
-                return;
-            }
-            revokeFamilyById(token.getFamilyId());
+            String familyId = token.getFamilyId();
+            int extraRevoked = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
+            this.tokenBlacklistService.revokeFamily(familyId);
+            log.info("Revoked {} refresh token(s) and active access tokens for family '{}'", 1 + extraRevoked, familyId);
         });
     }
 
     @Override
     @Transactional
     public void revokeFamilyById(final String familyId) {
+        revokeFamilyInternal(familyId);
+    }
+
+    private boolean revokeFamilyInternal(final String familyId) {
         if (!StringUtils.hasText(familyId)) {
-            return;
+            return false;
         }
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
-        this.tokenBlacklistService.revokeFamily(familyId);
-        log.info("Revoked {} refresh token(s) and active access tokens for family '{}'", revokedCount, familyId);
+        if (revokedCount > 0) {
+            this.tokenBlacklistService.revokeFamily(familyId);
+            log.info("Revoked {} refresh token(s) and active access tokens for family '{}'", revokedCount, familyId);
+            return true;
+        }
+        log.debug("No active refresh tokens found for family '{}'; skipping duplicate revocation and audit log", familyId);
+        return false;
     }
 
     @Override
