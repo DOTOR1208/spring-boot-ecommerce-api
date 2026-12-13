@@ -2,7 +2,14 @@ package com.ecommerce.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -504,5 +511,120 @@ class AuthIntegrationTest extends BaseIntegrationTest {
 
         assertThat(authRedisTemplate.hasKey("auth:revoked-before:linus_logout_all")).isTrue();
         assertThat(cacheRedisTemplate.hasKey("auth:revoked-before:linus_logout_all")).isFalse();
+    }
+
+    @Test
+    @DisplayName("Concurrency Refresh vs Refresh: only one concurrent refresh succeeds and reuse revokes family")
+    void refreshToken_ConcurrentRequests_OnlyOneSucceedsAndReuseRevokesFamily() throws Exception {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Ada Concurrent")
+                .userName("ada_concurrent_refresh")
+                .email("ada_concurrent_refresh@example.com")
+                .password("Concurrency123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("ada_concurrent_refresh")
+                .password("Concurrency123!")
+                .build();
+        String refreshToken = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                .getBody().get("data").get("refreshToken").asText();
+
+        int threadCount = 5;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch readyLatch = new CountDownLatch(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        List<Future<ResponseEntity<JsonNode>>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threadCount; i++) {
+            futures.add(executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(refreshToken), JsonNode.class);
+            }));
+        }
+
+        assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+        startLatch.countDown();
+
+        List<ResponseEntity<JsonNode>> responses = new ArrayList<>();
+        for (Future<ResponseEntity<JsonNode>> future : futures) {
+            responses.add(future.get(15, TimeUnit.SECONDS));
+        }
+        executor.shutdown();
+
+        long okCount = responses.stream().filter(r -> r.getStatusCode() == HttpStatus.OK).count();
+        long badRequestCount = responses.stream().filter(r -> r.getStatusCode() == HttpStatus.BAD_REQUEST).count();
+        assertThat(okCount).isEqualTo(1);
+        assertThat(badRequestCount).isEqualTo(threadCount - 1);
+
+        ResponseEntity<JsonNode> winner = responses.stream()
+                .filter(r -> r.getStatusCode() == HttpStatus.OK)
+                .findFirst()
+                .orElseThrow();
+        String winnerNewRefresh = winner.getBody().get("data").get("refreshToken").asText();
+        String winnerNewAccess = winner.getBody().get("data").get("token").asText();
+
+        // Losing concurrent attempts triggered reuse detection, revoking the entire family including winner's tokens
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(winnerNewRefresh), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(winnerNewAccess)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    @DisplayName("Concurrency Logout vs Logout: all concurrent requests return 200 OK and revoke session")
+    void logout_ConcurrentRequests_AllReturnOkAndSessionRevoked() throws Exception {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Alan Concurrent")
+                .userName("alan_concurrent_logout")
+                .email("alan_concurrent_logout@example.com")
+                .password("Concurrency123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("alan_concurrent_logout")
+                .password("Concurrency123!")
+                .build();
+        JsonNode data = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                .getBody().get("data");
+        String accessToken = data.get("token").asText();
+        String refreshToken = data.get("refreshToken").asText();
+
+        int threadCount = 5;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch readyLatch = new CountDownLatch(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        List<Future<ResponseEntity<JsonNode>>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threadCount; i++) {
+            futures.add(executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.postForEntity("/api/auth/logout",
+                        new LogoutRequest(refreshToken), JsonNode.class);
+            }));
+        }
+
+        assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+        startLatch.countDown();
+
+        for (Future<ResponseEntity<JsonNode>> future : futures) {
+            ResponseEntity<JsonNode> res = future.get(15, TimeUnit.SECONDS);
+            assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);
+        }
+        executor.shutdown();
+
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(accessToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(refreshToken), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
     }
 }
