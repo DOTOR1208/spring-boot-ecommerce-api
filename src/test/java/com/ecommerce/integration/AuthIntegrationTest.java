@@ -627,4 +627,80 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 new RefreshTokenRequest(refreshToken), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
     }
+
+    @Test
+    @DisplayName("Concurrency Refresh vs Logout: session family and any newly rotated tokens are always revoked")
+    void refreshAndLogout_ConcurrentRequests_SessionAlwaysRevoked() throws Exception {
+        SignUpRequest user = SignUpRequest.builder()
+                .name("Grace Concurrent")
+                .userName("grace_refresh_logout")
+                .email("grace_refresh_logout@example.com")
+                .password("Concurrency123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", user, JsonNode.class);
+
+        SignInRequest signInRequest = SignInRequest.builder()
+                .userName("grace_refresh_logout")
+                .password("Concurrency123!")
+                .build();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 5; round++) {
+                JsonNode signInData = restTemplate.postForEntity("/api/auth/signin", signInRequest, JsonNode.class)
+                        .getBody().get("data");
+                String rt1 = signInData.get("refreshToken").asText();
+                String at1 = signInData.get("token").asText();
+
+                CountDownLatch readyLatch = new CountDownLatch(2);
+                CountDownLatch startLatch = new CountDownLatch(1);
+
+                Future<ResponseEntity<JsonNode>> refreshFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rt1), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> logoutFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.postForEntity("/api/auth/logout",
+                            new LogoutRequest(rt1), JsonNode.class);
+                });
+
+                assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                startLatch.countDown();
+
+                ResponseEntity<JsonNode> refreshRes = refreshFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> logoutRes = logoutFuture.get(15, TimeUnit.SECONDS);
+
+                assertThat(logoutRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+                // Original tokens must be invalid after concurrent refresh + logout
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rt1), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+                assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                        new HttpEntity<>(createAuthHeaders(at1)), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+                // Even if refresh won the lock first, logout must have subsequently revoked RT2 & AT2
+                if (refreshRes.getStatusCode() == HttpStatus.OK) {
+                    String rt2 = refreshRes.getBody().get("data").get("refreshToken").asText();
+                    String at2 = refreshRes.getBody().get("data").get("token").asText();
+                    assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rt2), JsonNode.class).getStatusCode())
+                            .isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                            new HttpEntity<>(createAuthHeaders(at2)), JsonNode.class).getStatusCode())
+                            .isEqualTo(HttpStatus.UNAUTHORIZED);
+                } else {
+                    assertThat(refreshRes.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                }
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
 }
