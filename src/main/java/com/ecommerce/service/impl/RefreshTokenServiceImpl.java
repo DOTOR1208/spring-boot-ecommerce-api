@@ -17,8 +17,10 @@ import org.springframework.util.StringUtils;
 
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.model.RefreshToken;
+import com.ecommerce.model.TokenFamily;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.RefreshTokenRepository;
+import com.ecommerce.repository.TokenFamilyRepository;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.TokenBlacklistService;
 
@@ -34,6 +36,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     private static final int TOKEN_BYTE_LENGTH = 32;
 
     private final RefreshTokenRepository refreshTokenRepository;
+    private final TokenFamilyRepository tokenFamilyRepository;
     private final TokenBlacklistService tokenBlacklistService;
 
     @Value("${jwt.refresh-duration:604800}")
@@ -42,7 +45,14 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     @Override
     @Transactional
     public IssuedRefreshToken createRefreshToken(final User user) {
-        return createRefreshToken(user, UUID.randomUUID().toString());
+        String familyId = UUID.randomUUID().toString();
+        this.tokenFamilyRepository.save(TokenFamily.builder()
+                .familyId(familyId)
+                .user(user)
+                .revoked(false)
+                .createdAt(Instant.now())
+                .build());
+        return createRefreshToken(user, familyId);
     }
 
     @Override
@@ -76,17 +86,23 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
 
         Instant now = Instant.now();
         String tokenHash = sha256Hex(rawToken);
-        int consumed = this.refreshTokenRepository.consumeActiveToken(tokenHash, now);
-
         RefreshToken refreshToken = this.refreshTokenRepository.findByTokenHashWithUser(tokenHash)
                 .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
 
+        String familyId = refreshToken.getFamilyId();
+        TokenFamily family = this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).orElse(null);
+        if (family != null && family.isRevoked()) {
+            log.debug("Rejected refresh attempt on already-revoked family '{}' for user '{}'",
+                    familyId, refreshToken.getUser().getUserName());
+            throw new BadRequestException("Refresh token reuse detected. Session revoked.");
+        }
+
+        int consumed = this.refreshTokenRepository.consumeActiveToken(tokenHash, now);
         if (consumed == 1) {
-            return new RotatedSession(refreshToken.getUser(), refreshToken.getFamilyId());
+            return new RotatedSession(refreshToken.getUser(), familyId);
         }
 
         if (refreshToken.isRevoked() || refreshToken.getExpiryDate().isAfter(now)) {
-            String familyId = refreshToken.getFamilyId();
             if (revokeFamilyInternal(familyId)) {
                 log.warn("SECURITY ALERT: Refresh token reuse detected for user '{}' in family '{}'. Revoked entire token family.",
                         refreshToken.getUser().getUserName(), familyId);
@@ -108,18 +124,28 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             return;
         }
         String tokenHash = sha256Hex(rawRefreshToken);
-        int consumed = this.refreshTokenRepository.consumeActiveToken(tokenHash, Instant.now());
-        if (consumed == 0) {
-            log.debug("Logout ignored: refresh token is invalid, expired, or already revoked");
+        RefreshToken token = this.refreshTokenRepository.findByTokenHash(tokenHash).orElse(null);
+        if (token == null || token.getExpiryDate().isBefore(Instant.now())) {
+            log.debug("Logout ignored: refresh token is invalid or expired");
             return;
         }
 
-        this.refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
-            String familyId = token.getFamilyId();
-            int extraRevoked = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
+        String familyId = token.getFamilyId();
+        TokenFamily family = this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).orElse(null);
+        if (family != null && family.isRevoked()) {
+            log.debug("Logout ignored: session family '{}' is already revoked", familyId);
+            return;
+        }
+
+        if (family != null) {
+            family.setRevoked(true);
+            this.tokenFamilyRepository.save(family);
+        }
+        int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
+        if (family != null || revokedCount > 0) {
             this.tokenBlacklistService.revokeFamily(familyId);
-            log.info("Revoked {} refresh token(s) and active access tokens for family '{}'", 1 + extraRevoked, familyId);
-        });
+            log.info("Revoked session family '{}' ({} active refresh token(s)) and active access tokens", familyId, revokedCount);
+        }
     }
 
     @Override
@@ -132,6 +158,12 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         if (!StringUtils.hasText(familyId)) {
             return false;
         }
+        this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).ifPresent(family -> {
+            if (!family.isRevoked()) {
+                family.setRevoked(true);
+                this.tokenFamilyRepository.save(family);
+            }
+        });
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
         if (revokedCount > 0) {
             this.tokenBlacklistService.revokeFamily(familyId);
@@ -145,8 +177,10 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     @Override
     @Transactional
     public void revokeAllUserRefreshTokens(final User user) {
+        int revokedFamilies = this.tokenFamilyRepository.revokeAllActiveByUser(user);
         int revokedCount = this.refreshTokenRepository.revokeAllActiveByUser(user);
-        log.info("Revoked {} active refresh token(s) for user '{}'", revokedCount, user.getUserName());
+        log.info("Revoked {} session family/families and {} active refresh token(s) for user '{}'",
+                revokedFamilies, revokedCount, user.getUserName());
     }
 
     private String generateOpaqueToken() {
