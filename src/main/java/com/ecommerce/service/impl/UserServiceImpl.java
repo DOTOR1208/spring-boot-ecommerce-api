@@ -37,6 +37,7 @@ public class UserServiceImpl implements UserService {
     private final TokenBlacklistService tokenBlacklistService;
 
     @Override
+    @Transactional(readOnly = true)
     public List<UserResponseDto> getAllUsers() {
         log.info("Fetching all users");
         List<User> users = this.userRepository.findAll();
@@ -44,6 +45,7 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<UserResponseDto> getAllUsers(final Pageable pageable) {
         log.info("Fetching users with pagination: {}", pageable);
         return this.userRepository.findAll(pageable)
@@ -51,6 +53,7 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public UserResponseDto getUserById(final Integer id) {
         log.info("Fetching user by ID: {}", id);
         User user = this.userRepository.findById(id)
@@ -59,6 +62,7 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public UserResponseDto getUserByUsername(final String username) {
         log.info("Fetching user by username: {}", username);
         User user = this.userRepository.findByUserName(username)
@@ -68,6 +72,7 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public User getUserEntityByUsername(final String username) {
         log.info("Fetching user entity by username: {}", username);
         return this.userRepository.findByUserName(username)
@@ -176,6 +181,7 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<UserResponseDto> searchUsers(final String keyword, final Pageable pageable) {
         log.info("Searching active users by keyword '{}' with pagination: {}", keyword, pageable);
         return this.userRepository.findByNameContainingIgnoreCase(keyword, pageable)

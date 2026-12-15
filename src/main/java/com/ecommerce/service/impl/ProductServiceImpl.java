@@ -31,6 +31,7 @@ public class ProductServiceImpl implements ProductService {
     private final ProductMapper productMapper;
 
     @Override
+    @Transactional(readOnly = true)
     @Cacheable(value = "products", key = "'all'")
     public List<ProductResponseDto> getAllProducts() {
         log.info("Fetching all products");
@@ -38,6 +39,7 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<ProductResponseDto> getAllProducts(final Pageable pageable) {
         log.info("Fetching products with pagination: {}", pageable);
         return this.productRepository.findAll(pageable)
@@ -45,6 +47,7 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     @Cacheable(value = "product", key = "#id")
     public ProductResponseDto getProductById(final Integer id) {
         log.info("Fetching product by ID: {}", id);
@@ -112,6 +115,7 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<ProductResponseDto> searchProducts(final String name, final Pageable pageable) {
         log.info("Searching products by name '{}' with pagination: {}", name, pageable);
         return this.productRepository.findByNameContainingIgnoreCase(name, pageable)

@@ -125,7 +125,7 @@ class OrderServiceImplTest {
         sampleCart.getCartItems().add(cartItem);
 
         when(cartRepository.findByUser(sampleUser)).thenReturn(Optional.of(sampleCart));
-        when(productRepository.save(any(Product.class))).thenReturn(sampleProduct);
+        when(productRepository.saveAll(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(orderRepository.save(any(Orders.class))).thenReturn(sampleOrder);
         when(cartRepository.save(any(Cart.class))).thenReturn(sampleCart);
         when(orderMapper.toSummaryDTO(sampleOrder)).thenReturn(sampleOrderSummaryDto);
@@ -138,7 +138,7 @@ class OrderServiceImplTest {
 
         // Business Rule: Ensure stock is deducted correctly (10 - 2 = 8)
         assertEquals(8, sampleProduct.getStock());
-        verify(productRepository, times(1)).save(sampleProduct);
+        verify(productRepository, times(1)).saveAll(any());
 
         // Verify order saved and cart cleared
         verify(orderRepository, times(1)).save(any(Orders.class));

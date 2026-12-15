@@ -34,6 +34,7 @@ public class CartServiceImpl implements CartService {
     private final CartMapper cartMapper;
 
     @Override
+    @Transactional
     public CartResponseDto getCart(final User user) {
         log.info("Fetching cart for user: '{}'", user.getUserName());
         Cart cart = this.cartRepository.findByUser(user).orElseGet(() -> {
