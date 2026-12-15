@@ -1,6 +1,7 @@
 package com.ecommerce.service.impl;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -54,6 +55,7 @@ public class OrderServiceImpl implements OrderService {
             throw new BadRequestException("Cart is empty. Please add products to cart before checkout.");
         }
 
+        List<Product> updatedProducts = new ArrayList<>(cart.getCartItems().size());
         for (CartItem item : cart.getCartItems()) {
             Product product = item.getProduct();
             if (product == null) {
@@ -68,8 +70,9 @@ public class OrderServiceImpl implements OrderService {
             }
 
             product.setStock(product.getStock() - item.getQuantity());
-            this.productRepository.save(product);
+            updatedProducts.add(product);
         }
+        this.productRepository.saveAll(updatedProducts);
 
         Orders order = Orders.builder()
                 .user(user)
@@ -116,6 +119,7 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<OrderResponseDto> getOrderSummaries(final User user) {
         log.info("Fetching order summaries for user: '{}'", user.getUserName());
         List<Orders> orders = this.orderRepository.findByUserOrderByOrderDateDesc(user);
@@ -123,6 +127,7 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public OrderDetailResponseDto getOrderDetail(final Integer orderId, final User user) {
         log.info("Fetching order detail for order ID {} and user '{}'", orderId, user.getUserName());
 
