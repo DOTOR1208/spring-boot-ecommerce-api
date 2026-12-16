@@ -3,6 +3,7 @@ package com.ecommerce.service.impl;
 import java.util.Date;
 import java.util.List;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -33,6 +34,7 @@ import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
 import com.ecommerce.service.RefreshTokenService.RotatedSession;
 import com.ecommerce.service.TokenBlacklistService;
+import com.ecommerce.utils.DatabaseConstraintUtils;
 import com.ecommerce.utils.JwtUtils;
 
 import lombok.RequiredArgsConstructor;
@@ -53,7 +55,6 @@ public class AuthServiceImpl implements AuthService {
     private final RefreshTokenService refreshTokenService;
 
     @Override
-    @Transactional
     public SignInResponse signIn(final SignInRequest request) {
         log.info("Authenticating user with username: {}", request.getUserName());
 
@@ -62,11 +63,10 @@ public class AuthServiceImpl implements AuthService {
         );
 
         CustomUserDetails userDetails = (CustomUserDetails) authentication.getPrincipal();
-        User user = this.userRepository.findByUserName(userDetails.getUsername())
-                .orElseThrow(() -> new UserNotFoundException(
-                        String.format("User not found with username: %s", userDetails.getUsername())));
-
-        IssuedRefreshToken refreshToken = this.refreshTokenService.createRefreshToken(user);
+        IssuedRefreshToken refreshToken = this.refreshTokenService.createInitialSession(
+                userDetails.getUsername(),
+                userDetails.getPassword()
+        );
         String token = this.jwtUtils.generateToken(userDetails, refreshToken.familyId());
         Date expiredDate = this.jwtUtils.extractExpiration(token);
 
@@ -135,7 +135,17 @@ public class AuthServiceImpl implements AuthService {
                 .build();
         user.setCart(cart);
 
-        User savedUser = this.userRepository.save(user);
+        User savedUser;
+        try {
+            savedUser = this.userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException ex) {
+            if (DatabaseConstraintUtils.isUniqueConstraintViolation(ex)) {
+                log.warn("Concurrent sign-up conflict for username '{}' or email '{}'",
+                        request.getUserName(), request.getEmail());
+                throw new UserAlreadyExistException("Username or email already exists");
+            }
+            throw ex;
+        }
         log.info("User registered successfully with ID: {}", savedUser.getId());
 
         return this.userMapper.toDTO(savedUser);
@@ -150,7 +160,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void logoutAll(final String username) {
-        User user = this.userRepository.findByUserName(username)
+        User user = this.userRepository.findByUserNameForUpdate(username)
                 .filter(u -> !u.isDeleted())
                 .orElseThrow(() -> new UserNotFoundException(
                         String.format("User not found with username: %s", username)));

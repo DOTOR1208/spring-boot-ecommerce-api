@@ -120,8 +120,7 @@ class AuthServiceImplTest {
             when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class)))
                     .thenReturn(authentication);
             when(authentication.getPrincipal()).thenReturn(userDetails);
-            when(userRepository.findByUserName("alice")).thenReturn(Optional.of(sampleUser));
-            when(refreshTokenService.createRefreshToken(sampleUser))
+            when(refreshTokenService.createInitialSession("alice", "encoded_pass"))
                     .thenReturn(new IssuedRefreshToken("opaque.refresh.token", refreshExpiry, "fam-1"));
             when(jwtUtils.generateToken(userDetails, "fam-1")).thenReturn("mock.jwt.token");
             when(jwtUtils.extractExpiration("mock.jwt.token")).thenReturn(expiry);
@@ -134,6 +133,7 @@ class AuthServiceImplTest {
             assertEquals("opaque.refresh.token", response.getRefreshToken());
             assertEquals(refreshExpiry, response.getRefreshExpiredDate());
             verify(authenticationManager, times(1)).authenticate(any(UsernamePasswordAuthenticationToken.class));
+            verify(refreshTokenService, times(1)).createInitialSession("alice", "encoded_pass");
         }
 
         @Test
@@ -166,12 +166,13 @@ class AuthServiceImplTest {
         }
 
         @Test
-        @DisplayName("logoutAll - Revokes all refresh tokens and access tokens for user")
+        @DisplayName("logoutAll - Locks user for update and revokes all refresh tokens and access tokens")
         void logoutAll_ValidUser_RevokesAllSessions() {
-            when(userRepository.findByUserName("alice")).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByUserNameForUpdate("alice")).thenReturn(Optional.of(sampleUser));
 
             authService.logoutAll("alice");
 
+            verify(userRepository, times(1)).findByUserNameForUpdate("alice");
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
             verify(tokenBlacklistService, times(1)).revokeAllUserAccessTokens("alice");
         }
@@ -230,7 +231,7 @@ class AuthServiceImplTest {
             // 1. Primary approach (thenAnswer): Simulates DB auto-increment ID generation by setting id = 1 on the saved entity.
             // 2. Alternative approach: when(userRepository.save(mappedUser)).thenReturn(mappedUser);
             //    Both are valid because Unit Tests verify Service business logic, not Repository/JPA persistence mechanics.
-            when(userRepository.save(mappedUser)).thenAnswer(invocation -> {
+            when(userRepository.saveAndFlush(mappedUser)).thenAnswer(invocation -> {
                 User u = invocation.getArgument(0);
                 u.setId(1);
                 return u;
@@ -246,7 +247,7 @@ class AuthServiceImplTest {
             assertEquals(List.of(sampleRole), mappedUser.getRoles());
             assertNotNull(mappedUser.getCart());
             assertEquals(mappedUser, mappedUser.getCart().getUser());
-            verify(userRepository, times(1)).save(mappedUser);
+            verify(userRepository, times(1)).saveAndFlush(mappedUser);
         }
 
         @Test
@@ -271,7 +272,7 @@ class AuthServiceImplTest {
             when(passwordEncoder.encode("rawPass123")).thenReturn("encoded_pass");
             when(roleRepository.findByName(SecurityRole.ROLE_USER)).thenReturn(Collections.emptyList());
             when(roleRepository.findByName("ROLE_" + SecurityRole.ROLE_USER)).thenReturn(List.of(sampleRole));
-            when(userRepository.save(mappedUser)).thenReturn(mappedUser);
+            when(userRepository.saveAndFlush(mappedUser)).thenReturn(mappedUser);
             when(userMapper.toDTO(any())).thenReturn(UserResponseDto.builder().build());
 
             UserResponseDto result = authService.signUp(request);

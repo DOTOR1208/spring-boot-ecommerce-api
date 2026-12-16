@@ -1,6 +1,7 @@
 package com.ecommerce.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +22,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 
 import com.ecommerce.dto.request.ChangePasswordRequest;
 import com.ecommerce.dto.request.LogoutRequest;
@@ -28,6 +31,7 @@ import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
 import com.ecommerce.model.User;
+import com.ecommerce.service.RefreshTokenService;
 import com.fasterxml.jackson.databind.JsonNode;
 
 @DisplayName("Authentication & Security Full Integration Tests (MySQL Testcontainers)")
@@ -39,6 +43,9 @@ class AuthIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private StringRedisTemplate cacheRedisTemplate;
+
+    @Autowired
+    private RefreshTokenService refreshTokenService;
 
     @Test
     @DisplayName("Sign-up flow: should persist user in real MySQL and return 200 OK")
@@ -699,6 +706,514 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                     assertThat(refreshRes.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
                 }
             }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C1 - Concurrency Refresh vs Delete User: no active session survives soft-delete")
+    void refreshAndDeleteUser_ConcurrentRequests_NoActiveSessionSurvives() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c1_delete_race");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 3; round++) {
+                String username = "c1_target_" + round;
+                SignUpRequest signUp = SignUpRequest.builder()
+                        .name("C1 Target " + round)
+                        .userName(username)
+                        .email(username + "@example.com")
+                        .password("Concurrency123!")
+                        .build();
+                JsonNode createdUser = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                        .getBody().get("data");
+                Integer userId = createdUser.get("id").asInt();
+
+                JsonNode signInData = restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName(username).password("Concurrency123!").build(),
+                        JsonNode.class).getBody().get("data");
+                String rt1 = signInData.get("refreshToken").asText();
+
+                CountDownLatch readyLatch = new CountDownLatch(2);
+                CountDownLatch startLatch = new CountDownLatch(1);
+
+                Future<ResponseEntity<JsonNode>> refreshFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rt1), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> deleteFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/users/" + userId, HttpMethod.DELETE,
+                            new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+                });
+
+                assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                startLatch.countDown();
+
+                ResponseEntity<JsonNode> refreshRes = refreshFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> deleteRes = deleteFuture.get(15, TimeUnit.SECONDS);
+
+                assertThat(deleteRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rt1), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+
+                if (refreshRes.getStatusCode() == HttpStatus.OK) {
+                    String rt2 = refreshRes.getBody().get("data").get("refreshToken").asText();
+                    String at2 = refreshRes.getBody().get("data").get("token").asText();
+                    assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rt2), JsonNode.class).getStatusCode())
+                            .isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                            new HttpEntity<>(createAuthHeaders(at2)), JsonNode.class).getStatusCode())
+                            .isEqualTo(HttpStatus.UNAUTHORIZED);
+                } else {
+                    assertThat(refreshRes.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                }
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C2 - Concurrency Sign In vs Delete User: cannot create or retain session for deleted user")
+    void signInAndDeleteUser_ConcurrentAndInterleaved_RejectsDeletedUserSession() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c2_signin_delete");
+
+        // 1. Deterministic interleaving: user deleted right after credential check, before session creation
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C2 Interleaved")
+                .userName("c2_interleaved")
+                .email("c2_interleaved@example.com")
+                .password("Concurrency123!")
+                .build();
+        Integer interleavedId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                .getBody().get("data").get("id").asInt();
+        String capturedHash = userRepository.findByUserName("c2_interleaved").orElseThrow().getPassword();
+
+        ResponseEntity<JsonNode> delRes = restTemplate.exchange("/api/users/" + interleavedId, HttpMethod.DELETE,
+                new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+        assertThat(delRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThatThrownBy(() -> refreshTokenService.createInitialSession("c2_interleaved", capturedHash))
+                .isInstanceOf(DisabledException.class);
+
+        // 2. Full HTTP concurrent race
+        SignUpRequest raceUser = SignUpRequest.builder()
+                .name("C2 HTTP Race")
+                .userName("c2_http_race")
+                .email("c2_http_race@example.com")
+                .password("Concurrency123!")
+                .build();
+        Integer raceUserId = restTemplate.postForEntity("/api/auth/signup", raceUser, JsonNode.class)
+                .getBody().get("data").get("id").asInt();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(2);
+            CountDownLatch startLatch = new CountDownLatch(1);
+
+            Future<ResponseEntity<JsonNode>> signInFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName("c2_http_race").password("Concurrency123!").build(),
+                        JsonNode.class);
+            });
+
+            Future<ResponseEntity<JsonNode>> deleteFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.exchange("/api/users/" + raceUserId, HttpMethod.DELETE,
+                        new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+            });
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            ResponseEntity<JsonNode> signInRes = signInFuture.get(15, TimeUnit.SECONDS);
+            ResponseEntity<JsonNode> deleteRaceRes = deleteFuture.get(15, TimeUnit.SECONDS);
+            assertThat(deleteRaceRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+            if (signInRes.getStatusCode() == HttpStatus.OK) {
+                String rt = signInRes.getBody().get("data").get("refreshToken").asText();
+                String at = signInRes.getBody().get("data").get("token").asText();
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rt), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+                assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                        new HttpEntity<>(createAuthHeaders(at)), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.UNAUTHORIZED);
+            } else {
+                assertThat(signInRes.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C3 - Concurrency Sign In vs Change Password: stale password hash cannot create session after password change")
+    void signInAndChangePassword_ConcurrentAndInterleaved_RejectsOldPasswordSession() throws Exception {
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C3 User")
+                .userName("c3_signin_pass")
+                .email("c3_signin_pass@example.com")
+                .password("OldPassword123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class);
+
+        String atInitial = restTemplate.postForEntity("/api/auth/signin",
+                SignInRequest.builder().userName("c3_signin_pass").password("OldPassword123!").build(),
+                JsonNode.class).getBody().get("data").get("token").asText();
+        String oldPasswordHash = userRepository.findByUserName("c3_signin_pass").orElseThrow().getPassword();
+
+        // 1. Deterministic interleaving: BCrypt succeeded with oldPasswordHash, then changePassword commits
+        ChangePasswordRequest changeReq = ChangePasswordRequest.builder()
+                .currentPassword("OldPassword123!")
+                .newPassword("NewPassword456!")
+                .confirmPassword("NewPassword456!")
+                .build();
+        ResponseEntity<JsonNode> changeRes = restTemplate.exchange("/api/users/change-password", HttpMethod.PUT,
+                new HttpEntity<>(changeReq, createAuthHeaders(atInitial)), JsonNode.class);
+        assertThat(changeRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThatThrownBy(() -> refreshTokenService.createInitialSession("c3_signin_pass", oldPasswordHash))
+                .isInstanceOf(BadCredentialsException.class);
+
+        // 2. Concurrent HTTP race between signIn(NewPassword456!) and changePassword(NewPassword456! -> FinalPassword789!)
+        String atForSecondChange = restTemplate.postForEntity("/api/auth/signin",
+                SignInRequest.builder().userName("c3_signin_pass").password("NewPassword456!").build(),
+                JsonNode.class).getBody().get("data").get("token").asText();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(2);
+            CountDownLatch startLatch = new CountDownLatch(1);
+
+            Future<ResponseEntity<JsonNode>> signInOldFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName("c3_signin_pass").password("NewPassword456!").build(),
+                        JsonNode.class);
+            });
+
+            Future<ResponseEntity<JsonNode>> changePassFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                ChangePasswordRequest req2 = ChangePasswordRequest.builder()
+                        .currentPassword("NewPassword456!")
+                        .newPassword("FinalPassword789!")
+                        .confirmPassword("FinalPassword789!")
+                        .build();
+                return restTemplate.exchange("/api/users/change-password", HttpMethod.PUT,
+                        new HttpEntity<>(req2, createAuthHeaders(atForSecondChange)), JsonNode.class);
+            });
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            ResponseEntity<JsonNode> signInOldRes = signInOldFuture.get(15, TimeUnit.SECONDS);
+            ResponseEntity<JsonNode> changePassRes = changePassFuture.get(15, TimeUnit.SECONDS);
+            assertThat(changePassRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+            if (signInOldRes.getStatusCode() == HttpStatus.OK) {
+                // If signIn acquired S-lock before changePassword acquired X-lock, changePassword subsequently revoked it
+                String rt = signInOldRes.getBody().get("data").get("refreshToken").asText();
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rt), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+            } else {
+                assertThat(signInOldRes.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            }
+
+            // New password signs in cleanly
+            assertThat(restTemplate.postForEntity("/api/auth/signin",
+                    SignInRequest.builder().userName("c3_signin_pass").password("FinalPassword789!").build(),
+                    JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C4 - Concurrency Refresh vs Change Password: no rotated refresh token survives password change")
+    void refreshAndChangePassword_ConcurrentRequests_RevokesAllSessions() throws Exception {
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C4 User")
+                .userName("c4_refresh_pass")
+                .email("c4_refresh_pass@example.com")
+                .password("PassRound0!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 3; round++) {
+                String currentPass = "PassRound" + round + "!";
+                String nextPass = "PassRound" + (round + 1) + "!";
+
+                JsonNode devA = restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName("c4_refresh_pass").password(currentPass).build(),
+                        JsonNode.class).getBody().get("data");
+                JsonNode devB = restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName("c4_refresh_pass").password(currentPass).build(),
+                        JsonNode.class).getBody().get("data");
+
+                String atA = devA.get("token").asText();
+                String rtB = devB.get("refreshToken").asText();
+
+                CountDownLatch readyLatch = new CountDownLatch(2);
+                CountDownLatch startLatch = new CountDownLatch(1);
+
+                Future<ResponseEntity<JsonNode>> refreshFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rtB), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> changeFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    ChangePasswordRequest req = ChangePasswordRequest.builder()
+                            .currentPassword(currentPass)
+                            .newPassword(nextPass)
+                            .confirmPassword(nextPass)
+                            .build();
+                    return restTemplate.exchange("/api/users/change-password", HttpMethod.PUT,
+                            new HttpEntity<>(req, createAuthHeaders(atA)), JsonNode.class);
+                });
+
+                assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                startLatch.countDown();
+
+                ResponseEntity<JsonNode> refreshRes = refreshFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> changeRes = changeFuture.get(15, TimeUnit.SECONDS);
+
+                assertThat(changeRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rtB), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+
+                if (refreshRes.getStatusCode() == HttpStatus.OK) {
+                    String rtB2 = refreshRes.getBody().get("data").get("refreshToken").asText();
+                    assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rtB2), JsonNode.class).getStatusCode())
+                            .isEqualTo(HttpStatus.BAD_REQUEST);
+                } else {
+                    assertThat(refreshRes.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                }
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C5 & Logout All vs Refresh - Concurrency across multiple families: zero deadlock and all sessions revoked")
+    void logoutAndLogoutAllAndRefresh_ConcurrentRequests_NoDeadlockAndAllSessionsRevoked() throws Exception {
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C5 Multi Device")
+                .userName("c5_multidevice")
+                .email("c5_multidevice@example.com")
+                .password("Concurrency123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class);
+
+        SignInRequest signIn = SignInRequest.builder()
+                .userName("c5_multidevice")
+                .password("Concurrency123!")
+                .build();
+
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        try {
+            for (int round = 0; round < 5; round++) {
+                JsonNode devA = restTemplate.postForEntity("/api/auth/signin", signIn, JsonNode.class).getBody().get("data");
+                JsonNode devB = restTemplate.postForEntity("/api/auth/signin", signIn, JsonNode.class).getBody().get("data");
+                JsonNode devC = restTemplate.postForEntity("/api/auth/signin", signIn, JsonNode.class).getBody().get("data");
+
+                String rtA = devA.get("refreshToken").asText();
+                String atB = devB.get("token").asText();
+                String rtB = devB.get("refreshToken").asText();
+                String rtC = devC.get("refreshToken").asText();
+
+                CountDownLatch readyLatch = new CountDownLatch(3);
+                CountDownLatch startLatch = new CountDownLatch(1);
+
+                Future<ResponseEntity<JsonNode>> logoutAFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.postForEntity("/api/auth/logout",
+                            new LogoutRequest(rtA), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> logoutAllFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/auth/logout-all", HttpMethod.POST,
+                            new HttpEntity<>(createAuthHeaders(atB)), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> refreshCFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rtC), JsonNode.class);
+                });
+
+                assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                startLatch.countDown();
+
+                ResponseEntity<JsonNode> logoutARes = logoutAFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> logoutAllRes = logoutAllFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> refreshCRes = refreshCFuture.get(15, TimeUnit.SECONDS);
+
+                assertThat(logoutARes.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(logoutAllRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rtA), JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rtB), JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rtC), JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+
+                if (refreshCRes.getStatusCode() == HttpStatus.OK) {
+                    String rtC2 = refreshCRes.getBody().get("data").get("refreshToken").asText();
+                    assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rtC2), JsonNode.class).getStatusCode())
+                            .isEqualTo(HttpStatus.BAD_REQUEST);
+                } else {
+                    assertThat(refreshCRes.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                }
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C7 - Concurrent Logout All: multiple simultaneous logout-all requests complete consistently without deadlock")
+    void logoutAll_ConcurrentRequests_ConsistentRevocationWithoutDeadlock() throws Exception {
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C7 User")
+                .userName("c7_concurrent_logout_all")
+                .email("c7_concurrent_logout_all@example.com")
+                .password("Concurrency123!")
+                .build();
+        restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class);
+
+        SignInRequest signIn = SignInRequest.builder()
+                .userName("c7_concurrent_logout_all")
+                .password("Concurrency123!")
+                .build();
+        JsonNode devA = restTemplate.postForEntity("/api/auth/signin", signIn, JsonNode.class).getBody().get("data");
+        JsonNode devB = restTemplate.postForEntity("/api/auth/signin", signIn, JsonNode.class).getBody().get("data");
+        JsonNode devC = restTemplate.postForEntity("/api/auth/signin", signIn, JsonNode.class).getBody().get("data");
+
+        List<String> accessTokens = List.of(
+                devA.get("token").asText(),
+                devB.get("token").asText(),
+                devC.get("token").asText()
+        );
+        List<String> refreshTokens = List.of(
+                devA.get("refreshToken").asText(),
+                devB.get("refreshToken").asText(),
+                devC.get("refreshToken").asText()
+        );
+
+        int threadCount = 5;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(threadCount);
+            CountDownLatch startLatch = new CountDownLatch(1);
+            List<Future<ResponseEntity<JsonNode>>> futures = new ArrayList<>();
+
+            for (int i = 0; i < threadCount; i++) {
+                final String tokenToUse = accessTokens.get(i % accessTokens.size());
+                futures.add(executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/auth/logout-all", HttpMethod.POST,
+                            new HttpEntity<>(createAuthHeaders(tokenToUse)), JsonNode.class);
+                }));
+            }
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            long okCount = 0;
+            for (Future<ResponseEntity<JsonNode>> future : futures) {
+                ResponseEntity<JsonNode> res = future.get(15, TimeUnit.SECONDS);
+                assertThat(res.getStatusCode()).isIn(HttpStatus.OK, HttpStatus.UNAUTHORIZED);
+                if (res.getStatusCode() == HttpStatus.OK) {
+                    okCount++;
+                }
+            }
+            assertThat(okCount).isGreaterThanOrEqualTo(1L);
+
+            for (String rt : refreshTokens) {
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rt), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+            }
+            for (String at : accessTokens) {
+                assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                        new HttpEntity<>(createAuthHeaders(at)), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.UNAUTHORIZED);
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("Concurrency SignUp duplicate username on MySQL: exactly one 200 OK and remaining 409 Conflict")
+    void signUp_ConcurrentDuplicateUsername_OneSucceedsAndOthersReturnConflict() throws Exception {
+        int threadCount = 5;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(threadCount);
+            CountDownLatch startLatch = new CountDownLatch(1);
+            List<Future<ResponseEntity<JsonNode>>> futures = new ArrayList<>();
+
+            for (int i = 0; i < threadCount; i++) {
+                final int idx = i;
+                futures.add(executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    SignUpRequest req = SignUpRequest.builder()
+                            .name("Dup Race " + idx)
+                            .userName("mysql_dup_race_user")
+                            .email("mysql_dup_race_" + idx + "@example.com")
+                            .password("Concurrency123!")
+                            .build();
+                    return restTemplate.postForEntity("/api/auth/signup", req, JsonNode.class);
+                }));
+            }
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            long okCount = 0;
+            long conflictCount = 0;
+            for (Future<ResponseEntity<JsonNode>> future : futures) {
+                ResponseEntity<JsonNode> res = future.get(15, TimeUnit.SECONDS);
+                if (res.getStatusCode() == HttpStatus.OK) {
+                    okCount++;
+                } else if (res.getStatusCode() == HttpStatus.CONFLICT) {
+                    conflictCount++;
+                }
+            }
+            assertThat(okCount).isEqualTo(1L);
+            assertThat(conflictCount).isEqualTo(threadCount - 1);
         } finally {
             executor.shutdown();
         }
