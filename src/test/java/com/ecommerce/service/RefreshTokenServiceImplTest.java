@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.ecommerce.exception.BadRequestException;
@@ -29,7 +32,9 @@ import com.ecommerce.model.RefreshToken;
 import com.ecommerce.model.TokenFamily;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.RefreshTokenRepository;
+import com.ecommerce.repository.RefreshTokenRepository.TokenLookupProjection;
 import com.ecommerce.repository.TokenFamilyRepository;
+import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
 import com.ecommerce.service.RefreshTokenService.RotatedSession;
 import com.ecommerce.service.impl.RefreshTokenServiceImpl;
@@ -42,6 +47,9 @@ class RefreshTokenServiceImplTest {
 
     @Mock
     private TokenFamilyRepository tokenFamilyRepository;
+
+    @Mock
+    private UserRepository userRepository;
 
     @Mock
     private TokenBlacklistService tokenBlacklistService;
@@ -58,8 +66,45 @@ class RefreshTokenServiceImplTest {
                 .id(1)
                 .userName("alice")
                 .email("alice@example.com")
+                .password("encoded_hash_v1")
                 .deleted(false)
                 .build();
+    }
+
+    @Test
+    @DisplayName("createInitialSession - Issues token family and refresh token when user active and password hash matches")
+    void createInitialSession_ActiveUserAndMatchingHash_CreatesSession() {
+        when(userRepository.findByUserNameForShare("alice")).thenReturn(Optional.of(sampleUser));
+
+        IssuedRefreshToken issued = refreshTokenService.createInitialSession("alice", "encoded_hash_v1");
+
+        assertNotNull(issued.rawToken());
+        verify(tokenFamilyRepository).save(any(TokenFamily.class));
+        verify(refreshTokenRepository).save(any(RefreshToken.class));
+    }
+
+    @Test
+    @DisplayName("createInitialSession - Rejects with DisabledException when user was soft-deleted concurrently")
+    void createInitialSession_DeletedUser_ThrowsDisabledException() {
+        sampleUser.setDeleted(true);
+        when(userRepository.findByUserNameForShare("alice")).thenReturn(Optional.of(sampleUser));
+
+        assertThrows(DisabledException.class,
+                () -> refreshTokenService.createInitialSession("alice", "encoded_hash_v1"));
+        verify(tokenFamilyRepository, never()).save(any());
+        verify(refreshTokenRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("createInitialSession - Rejects with BadCredentialsException when password hash changed concurrently")
+    void createInitialSession_StalePasswordHash_ThrowsBadCredentialsException() {
+        sampleUser.setPassword("encoded_hash_v2");
+        when(userRepository.findByUserNameForShare("alice")).thenReturn(Optional.of(sampleUser));
+
+        assertThrows(BadCredentialsException.class,
+                () -> refreshTokenService.createInitialSession("alice", "encoded_hash_v1"));
+        verify(tokenFamilyRepository, never()).save(any());
+        verify(refreshTokenRepository, never()).save(any());
     }
 
     @Test
@@ -80,31 +125,47 @@ class RefreshTokenServiceImplTest {
     }
 
     @Test
-    @DisplayName("verifyAndRotate - Atomically consumes active token and returns RotatedSession")
+    @DisplayName("verifyAndRotate - Locks User (S) and TokenFamily (X), consumes active token and returns RotatedSession")
     void verifyAndRotate_ValidToken_RotatesAndReturnsUser() {
-        RefreshToken existing = RefreshToken.builder()
-                .id(10L)
-                .tokenHash("any")
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-1", Instant.now().plusSeconds(3600));
+        TokenFamily activeFamily = TokenFamily.builder()
                 .familyId("fam-1")
                 .user(sampleUser)
-                .expiryDate(Instant.now().plusSeconds(3600))
-                .revoked(true)
+                .revoked(false)
                 .createdAt(Instant.now())
                 .build();
 
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
+        when(userRepository.findByIdForShare(1)).thenReturn(Optional.of(sampleUser));
+        when(tokenFamilyRepository.findByFamilyIdForUpdate("fam-1")).thenReturn(Optional.of(activeFamily));
         when(refreshTokenRepository.consumeActiveToken(any(), any())).thenReturn(1);
-        when(refreshTokenRepository.findByTokenHashWithUser(any())).thenReturn(Optional.of(existing));
 
         RotatedSession result = refreshTokenService.verifyAndRotate("raw-token-value");
 
         assertEquals("alice", result.user().getUserName());
         assertEquals("fam-1", result.familyId());
+        verify(userRepository).findByIdForShare(1);
+        verify(tokenFamilyRepository).findByFamilyIdForUpdate("fam-1");
         verify(refreshTokenRepository).consumeActiveToken(any(), any());
+    }
+
+    @Test
+    @DisplayName("verifyAndRotate - Rejects rotation when locked User is soft-deleted")
+    void verifyAndRotate_DeletedUser_ThrowsBadRequestWithoutConsumingToken() {
+        sampleUser.setDeleted(true);
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-1", Instant.now().plusSeconds(3600));
+
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
+        when(userRepository.findByIdForShare(1)).thenReturn(Optional.of(sampleUser));
+
+        assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
+        verify(refreshTokenRepository, never()).consumeActiveToken(any(), any());
     }
 
     @Test
     @DisplayName("verifyAndRotate - Revokes entire token family in MySQL and Redis when revoked token is reused")
     void verifyAndRotate_RevokedToken_RevokesEntireFamilyAndThrowsBadRequest() {
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-compromised", Instant.now().plusSeconds(3600));
         RefreshToken revokedToken = RefreshToken.builder()
                 .id(10L)
                 .tokenHash("any")
@@ -115,8 +176,10 @@ class RefreshTokenServiceImplTest {
                 .createdAt(Instant.now())
                 .build();
 
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
+        when(userRepository.findByIdForShare(1)).thenReturn(Optional.of(sampleUser));
         when(refreshTokenRepository.consumeActiveToken(any(), any())).thenReturn(0);
-        when(refreshTokenRepository.findByTokenHashWithUser(any())).thenReturn(Optional.of(revokedToken));
+        when(refreshTokenRepository.findByTokenHashForShare(any())).thenReturn(Optional.of(revokedToken));
         when(refreshTokenRepository.revokeAllByFamilyId("fam-compromised")).thenReturn(1);
 
         assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
@@ -127,6 +190,7 @@ class RefreshTokenServiceImplTest {
     @Test
     @DisplayName("verifyAndRotate - Skips redundant Redis revocation when family already has no active tokens")
     void verifyAndRotate_DuplicateReuse_SkipsRedundantRedisRevocation() {
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-compromised", Instant.now().plusSeconds(3600));
         RefreshToken revokedToken = RefreshToken.builder()
                 .id(10L)
                 .tokenHash("any")
@@ -137,8 +201,10 @@ class RefreshTokenServiceImplTest {
                 .createdAt(Instant.now())
                 .build();
 
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
+        when(userRepository.findByIdForShare(1)).thenReturn(Optional.of(sampleUser));
         when(refreshTokenRepository.consumeActiveToken(any(), any())).thenReturn(0);
-        when(refreshTokenRepository.findByTokenHashWithUser(any())).thenReturn(Optional.of(revokedToken));
+        when(refreshTokenRepository.findByTokenHashForShare(any())).thenReturn(Optional.of(revokedToken));
         when(refreshTokenRepository.revokeAllByFamilyId("fam-compromised")).thenReturn(0);
 
         assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
@@ -149,17 +215,21 @@ class RefreshTokenServiceImplTest {
     @Test
     @DisplayName("verifyAndRotate - Throws BadRequestException when token is expired")
     void verifyAndRotate_ExpiredToken_ThrowsBadRequest() {
+        Instant expiredAt = Instant.now().minusSeconds(60);
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-expired", expiredAt);
         RefreshToken expiredToken = RefreshToken.builder()
                 .id(10L)
                 .tokenHash("any")
                 .user(sampleUser)
-                .expiryDate(Instant.now().minusSeconds(60))
+                .expiryDate(expiredAt)
                 .revoked(false)
                 .createdAt(Instant.now().minusSeconds(120))
                 .build();
 
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
+        when(userRepository.findByIdForShare(1)).thenReturn(Optional.of(sampleUser));
         when(refreshTokenRepository.consumeActiveToken(any(), any())).thenReturn(0);
-        when(refreshTokenRepository.findByTokenHashWithUser(any())).thenReturn(Optional.of(expiredToken));
+        when(refreshTokenRepository.findByTokenHashForShare(any())).thenReturn(Optional.of(expiredToken));
 
         assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
     }
@@ -167,15 +237,7 @@ class RefreshTokenServiceImplTest {
     @Test
     @DisplayName("verifyAndRotate - Rejects immediately without consuming token when TokenFamily is already revoked")
     void verifyAndRotate_RevokedFamily_ThrowsBadRequestWithoutConsumingToken() {
-        RefreshToken existing = RefreshToken.builder()
-                .id(10L)
-                .tokenHash("any")
-                .familyId("fam-logged-out")
-                .user(sampleUser)
-                .expiryDate(Instant.now().plusSeconds(3600))
-                .revoked(false)
-                .createdAt(Instant.now())
-                .build();
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-logged-out", Instant.now().plusSeconds(3600));
         TokenFamily revokedFamily = TokenFamily.builder()
                 .familyId("fam-logged-out")
                 .user(sampleUser)
@@ -183,7 +245,8 @@ class RefreshTokenServiceImplTest {
                 .createdAt(Instant.now())
                 .build();
 
-        when(refreshTokenRepository.findByTokenHashWithUser(any())).thenReturn(Optional.of(existing));
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
+        when(userRepository.findByIdForShare(1)).thenReturn(Optional.of(sampleUser));
         when(tokenFamilyRepository.findByFamilyIdForUpdate("fam-logged-out")).thenReturn(Optional.of(revokedFamily));
 
         assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
@@ -192,29 +255,25 @@ class RefreshTokenServiceImplTest {
     }
 
     @Test
-    @DisplayName("revokeAllUserRefreshTokens - Delegates bulk revocation to family and token repositories")
+    @DisplayName("revokeAllUserRefreshTokens - Locks active families in deterministic order and revokes tokens")
     void revokeAllUserRefreshTokens_DelegatesToRepository() {
-        when(tokenFamilyRepository.revokeAllActiveByUser(sampleUser)).thenReturn(1);
+        TokenFamily famA = TokenFamily.builder().familyId("fam-a").user(sampleUser).revoked(false).build();
+        TokenFamily famB = TokenFamily.builder().familyId("fam-b").user(sampleUser).revoked(false).build();
+        when(tokenFamilyRepository.findAllActiveByUserForUpdate(sampleUser)).thenReturn(List.of(famA, famB));
         when(refreshTokenRepository.revokeAllActiveByUser(sampleUser)).thenReturn(2);
 
         refreshTokenService.revokeAllUserRefreshTokens(sampleUser);
 
-        verify(tokenFamilyRepository).revokeAllActiveByUser(sampleUser);
+        assertTrue(famA.isRevoked());
+        assertTrue(famB.isRevoked());
+        verify(tokenFamilyRepository).saveAllAndFlush(List.of(famA, famB));
         verify(refreshTokenRepository).revokeAllActiveByUser(sampleUser);
     }
 
     @Test
     @DisplayName("revokeSessionByRefreshToken - Locks TokenFamily, revokes family in MySQL and Redis")
     void revokeSessionByRefreshToken_ValidToken_RevokesFamily() {
-        RefreshToken existing = RefreshToken.builder()
-                .id(10L)
-                .tokenHash("any")
-                .familyId("fam-logout")
-                .user(sampleUser)
-                .expiryDate(Instant.now().plusSeconds(3600))
-                .revoked(false)
-                .createdAt(Instant.now())
-                .build();
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-logout", Instant.now().plusSeconds(3600));
         TokenFamily activeFamily = TokenFamily.builder()
                 .familyId("fam-logout")
                 .user(sampleUser)
@@ -222,7 +281,7 @@ class RefreshTokenServiceImplTest {
                 .createdAt(Instant.now())
                 .build();
 
-        when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(existing));
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
         when(tokenFamilyRepository.findByFamilyIdForUpdate("fam-logout")).thenReturn(Optional.of(activeFamily));
         when(refreshTokenRepository.revokeAllByFamilyId("fam-logout")).thenReturn(1);
 
@@ -237,15 +296,7 @@ class RefreshTokenServiceImplTest {
     @Test
     @DisplayName("revokeSessionByRefreshToken - Is idempotent and skips Redis/audit when TokenFamily already revoked")
     void revokeSessionByRefreshToken_AlreadyRevoked_DoesNotReRevoke() {
-        RefreshToken existing = RefreshToken.builder()
-                .id(10L)
-                .tokenHash("any")
-                .familyId("fam-logout")
-                .user(sampleUser)
-                .expiryDate(Instant.now().plusSeconds(3600))
-                .revoked(true)
-                .createdAt(Instant.now())
-                .build();
+        TokenLookupProjection meta = new TokenLookupProjection(1, "fam-logout", Instant.now().plusSeconds(3600));
         TokenFamily revokedFamily = TokenFamily.builder()
                 .familyId("fam-logout")
                 .user(sampleUser)
@@ -253,7 +304,7 @@ class RefreshTokenServiceImplTest {
                 .createdAt(Instant.now())
                 .build();
 
-        when(refreshTokenRepository.findByTokenHash(any())).thenReturn(Optional.of(existing));
+        when(refreshTokenRepository.findMetadataByTokenHash(any())).thenReturn(Optional.of(meta));
         when(tokenFamilyRepository.findByFamilyIdForUpdate("fam-logout")).thenReturn(Optional.of(revokedFamily));
 
         refreshTokenService.revokeSessionByRefreshToken("raw-refresh-token");

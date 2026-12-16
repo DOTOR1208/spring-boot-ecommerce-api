@@ -2,6 +2,7 @@ package com.ecommerce.service.impl;
 
 import java.util.List;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -21,6 +22,7 @@ import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.service.UserService;
+import com.ecommerce.utils.DatabaseConstraintUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -98,7 +100,9 @@ public class UserServiceImpl implements UserService {
             throw new BadRequestException("New password and confirmation password do not match");
         }
 
-        User user = getUserEntityByUsername(username);
+        User user = this.userRepository.findByUserNameForUpdate(username)
+                .filter(u -> !u.isDeleted())
+                .orElseThrow(() -> new UserNotFoundException(String.format("User not found with username: %s", username)));
 
         if (!this.passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
             log.warn("Change password failed for user '{}': current password is incorrect", username);
@@ -138,7 +142,17 @@ public class UserServiceImpl implements UserService {
 
         this.userMapper.updateEntityFromDto(request, user);
 
-        User updatedUser = this.userRepository.save(user);
+        User updatedUser;
+        try {
+            updatedUser = this.userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException ex) {
+            if (DatabaseConstraintUtils.isUniqueConstraintViolation(ex)) {
+                log.warn("Concurrent update user conflict for username '{}' or email '{}'",
+                        request.getUserName(), request.getEmail());
+                throw new UserAlreadyExistException("Username or email already exists");
+            }
+            throw ex;
+        }
         log.info("User with ID: {} updated successfully", id);
 
         return this.userMapper.toDTO(updatedUser);
@@ -149,7 +163,7 @@ public class UserServiceImpl implements UserService {
     public void deleteUser(final Integer id) {
         log.info("Soft deleting user with ID: {}", id);
 
-        User user = this.userRepository.findById(id)
+        User user = this.userRepository.findByIdForUpdate(id)
                 .filter(u -> !u.isDeleted())
                 .orElseThrow(() -> new UserNotFoundException(String.format("User not found with id: %d", id)));
 

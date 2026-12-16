@@ -215,14 +215,14 @@ class UserServiceImplTest {
 
             when(userRepository.findByUserName("johndoe")).thenReturn(Optional.of(sampleUser));
             when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
-            when(userRepository.save(sampleUser)).thenReturn(sampleUser);
+            when(userRepository.saveAndFlush(sampleUser)).thenReturn(sampleUser);
             when(userMapper.toDTO(sampleUser)).thenReturn(sampleUserDto);
 
             UserResponseDto result = userService.updateCurrentUser("johndoe", request);
 
             assertNotNull(result);
             verify(userMapper, times(1)).updateEntityFromDto(eq(request), eq(sampleUser));
-            verify(userRepository, times(1)).save(sampleUser);
+            verify(userRepository, times(1)).saveAndFlush(sampleUser);
         }
 
         @Test
@@ -237,13 +237,13 @@ class UserServiceImplTest {
             when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
             when(userRepository.existsByUserName("newusername")).thenReturn(false);
             when(userRepository.existsByEmail("new@example.com")).thenReturn(false);
-            when(userRepository.save(sampleUser)).thenReturn(sampleUser);
+            when(userRepository.saveAndFlush(sampleUser)).thenReturn(sampleUser);
             when(userMapper.toDTO(sampleUser)).thenReturn(sampleUserDto);
 
             UserResponseDto result = userService.updateUser(1, request);
 
             assertNotNull(result);
-            verify(userRepository, times(1)).save(sampleUser);
+            verify(userRepository, times(1)).saveAndFlush(sampleUser);
         }
 
         @Test
@@ -292,7 +292,7 @@ class UserServiceImplTest {
                     .confirmPassword("newPass456")
                     .build();
 
-            when(userRepository.findByUserName("johndoe")).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByUserNameForUpdate("johndoe")).thenReturn(Optional.of(sampleUser));
             when(passwordEncoder.matches("oldPass123", "encoded_pass")).thenReturn(true);
             when(passwordEncoder.matches("newPass456", "encoded_pass")).thenReturn(false);
             when(passwordEncoder.encode("newPass456")).thenReturn("new_encoded_pass");
@@ -329,7 +329,7 @@ class UserServiceImplTest {
                     .confirmPassword("newPass456")
                     .build();
 
-            when(userRepository.findByUserName("johndoe")).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByUserNameForUpdate("johndoe")).thenReturn(Optional.of(sampleUser));
             when(passwordEncoder.matches("wrongCurrentPass", "encoded_pass")).thenReturn(false);
 
             BadRequestException ex = assertThrows(BadRequestException.class,
@@ -347,7 +347,7 @@ class UserServiceImplTest {
                     .confirmPassword("oldPass123")
                     .build();
 
-            when(userRepository.findByUserName("johndoe")).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByUserNameForUpdate("johndoe")).thenReturn(Optional.of(sampleUser));
             when(passwordEncoder.matches("oldPass123", "encoded_pass")).thenReturn(true);
 
             BadRequestException ex = assertThrows(BadRequestException.class,
@@ -362,9 +362,9 @@ class UserServiceImplTest {
     class SoftDeleteAndRestoreTests {
 
         @Test
-        @DisplayName("deleteUser - When user active, should set deleted = true and save")
+        @DisplayName("deleteUser - When user active, should lock user, set deleted = true and save")
         void deleteUser_Success() {
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
 
             userService.deleteUser(1);
 
@@ -378,7 +378,7 @@ class UserServiceImplTest {
         @DisplayName("deleteUser - When user already deleted or not found, should throw UserNotFoundException")
         void deleteUser_WhenAlreadyDeleted_ThrowsException() {
             sampleUser.setDeleted(true);
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
 
             assertThrows(UserNotFoundException.class, () -> userService.deleteUser(1));
             verify(userRepository, never()).save(sampleUser);

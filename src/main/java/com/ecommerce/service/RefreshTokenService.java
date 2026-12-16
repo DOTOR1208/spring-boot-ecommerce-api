@@ -12,6 +12,8 @@ public interface RefreshTokenService {
     record RotatedSession(User user, String familyId) {
     }
 
+    IssuedRefreshToken createInitialSession(String username, String authenticatedPasswordHash);
+
     IssuedRefreshToken createRefreshToken(User user);
 
     IssuedRefreshToken createRefreshToken(User user, String familyId);

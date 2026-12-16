@@ -8,9 +8,14 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
+import org.hibernate.Hibernate;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -20,7 +25,9 @@ import com.ecommerce.model.RefreshToken;
 import com.ecommerce.model.TokenFamily;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.RefreshTokenRepository;
+import com.ecommerce.repository.RefreshTokenRepository.TokenLookupProjection;
 import com.ecommerce.repository.TokenFamilyRepository;
+import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.TokenBlacklistService;
 
@@ -37,10 +44,30 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
 
     private final RefreshTokenRepository refreshTokenRepository;
     private final TokenFamilyRepository tokenFamilyRepository;
+    private final UserRepository userRepository;
     private final TokenBlacklistService tokenBlacklistService;
 
     @Value("${jwt.refresh-duration:604800}")
     private long refreshDurationSeconds;
+
+    @Override
+    @Transactional
+    public IssuedRefreshToken createInitialSession(final String username, final String authenticatedPasswordHash) {
+        User lockedUser = this.userRepository.findByUserNameForShare(username)
+                .orElseThrow(() -> new BadCredentialsException("Invalid username or password"));
+
+        if (lockedUser.isDeleted()) {
+            log.warn("Rejected sign-in session creation for deleted user '{}'", username);
+            throw new DisabledException("User account is disabled");
+        }
+
+        if (!Objects.equals(lockedUser.getPassword(), authenticatedPasswordHash)) {
+            log.warn("Rejected sign-in session creation for user '{}': password changed concurrently", username);
+            throw new BadCredentialsException("Invalid username or password");
+        }
+
+        return createRefreshToken(lockedUser);
+    }
 
     @Override
     @Transactional
@@ -86,34 +113,47 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
 
         Instant now = Instant.now();
         String tokenHash = sha256Hex(rawToken);
-        RefreshToken refreshToken = this.refreshTokenRepository.findByTokenHashWithUser(tokenHash)
+        TokenLookupProjection meta = this.refreshTokenRepository.findMetadataByTokenHash(tokenHash)
                 .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
 
-        String familyId = refreshToken.getFamilyId();
+        User lockedUser = this.userRepository.findByIdForShare(meta.userId())
+                .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
+        Hibernate.initialize(lockedUser.getRoles());
+
+        String familyId = meta.familyId();
         TokenFamily family = this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).orElse(null);
+
+        if (lockedUser.isDeleted()) {
+            log.warn("Rejected refresh attempt for soft-deleted user '{}'", lockedUser.getUserName());
+            throw new BadRequestException("User account is disabled");
+        }
+
         if (family != null && family.isRevoked()) {
             log.debug("Rejected refresh attempt on already-revoked family '{}' for user '{}'",
-                    familyId, refreshToken.getUser().getUserName());
+                    familyId, lockedUser.getUserName());
             throw new BadRequestException("Refresh token reuse detected. Session revoked.");
         }
 
         int consumed = this.refreshTokenRepository.consumeActiveToken(tokenHash, now);
         if (consumed == 1) {
-            return new RotatedSession(refreshToken.getUser(), familyId);
+            return new RotatedSession(lockedUser, familyId);
         }
 
-        if (refreshToken.isRevoked() || refreshToken.getExpiryDate().isAfter(now)) {
+        RefreshToken latestToken = this.refreshTokenRepository.findByTokenHashForShare(tokenHash)
+                .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
+
+        if (latestToken.isRevoked() || latestToken.getExpiryDate().isAfter(now)) {
             if (revokeFamilyInternal(familyId)) {
                 log.warn("SECURITY ALERT: Refresh token reuse detected for user '{}' in family '{}'. Revoked entire token family.",
-                        refreshToken.getUser().getUserName(), familyId);
+                        lockedUser.getUserName(), familyId);
             } else {
                 log.debug("Rejected duplicate refresh attempt on already-revoked family '{}' for user '{}'",
-                        familyId, refreshToken.getUser().getUserName());
+                        familyId, lockedUser.getUserName());
             }
             throw new BadRequestException("Refresh token reuse detected. Session revoked.");
         }
 
-        log.warn("Rejected expired refresh token for user '{}'", refreshToken.getUser().getUserName());
+        log.warn("Rejected expired refresh token for user '{}'", lockedUser.getUserName());
         throw new BadRequestException("Refresh token has expired");
     }
 
@@ -124,13 +164,13 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             return;
         }
         String tokenHash = sha256Hex(rawRefreshToken);
-        RefreshToken token = this.refreshTokenRepository.findByTokenHash(tokenHash).orElse(null);
-        if (token == null || token.getExpiryDate().isBefore(Instant.now())) {
+        TokenLookupProjection meta = this.refreshTokenRepository.findMetadataByTokenHash(tokenHash).orElse(null);
+        if (meta == null || meta.expiryDate().isBefore(Instant.now())) {
             log.debug("Logout ignored: refresh token is invalid or expired");
             return;
         }
 
-        String familyId = token.getFamilyId();
+        String familyId = meta.familyId();
         TokenFamily family = this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).orElse(null);
         if (family != null && family.isRevoked()) {
             log.debug("Logout ignored: session family '{}' is already revoked", familyId);
@@ -177,10 +217,16 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     @Override
     @Transactional
     public void revokeAllUserRefreshTokens(final User user) {
-        int revokedFamilies = this.tokenFamilyRepository.revokeAllActiveByUser(user);
+        List<TokenFamily> activeFamilies = this.tokenFamilyRepository.findAllActiveByUserForUpdate(user);
+        if (!activeFamilies.isEmpty()) {
+            for (TokenFamily family : activeFamilies) {
+                family.setRevoked(true);
+            }
+            this.tokenFamilyRepository.saveAllAndFlush(activeFamilies);
+        }
         int revokedCount = this.refreshTokenRepository.revokeAllActiveByUser(user);
         log.info("Revoked {} session family/families and {} active refresh token(s) for user '{}'",
-                revokedFamilies, revokedCount, user.getUserName());
+                activeFamilies.size(), revokedCount, user.getUserName());
     }
 
     private String generateOpaqueToken() {
