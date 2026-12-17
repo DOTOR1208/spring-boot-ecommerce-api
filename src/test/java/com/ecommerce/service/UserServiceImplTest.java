@@ -205,7 +205,7 @@ class UserServiceImplTest {
     class UpdateAndProfileTests {
 
         @Test
-        @DisplayName("updateCurrentUser - Should delegate to getUserEntityByUsername and updateUser")
+        @DisplayName("updateCurrentUser - Should lock user by username and apply update")
         void updateCurrentUser_Success() {
             UserRequestDto request = UserRequestDto.builder()
                     .name("Updated Name")
@@ -213,20 +213,20 @@ class UserServiceImplTest {
                     .email("john@example.com")
                     .build();
 
-            when(userRepository.findByUserName("johndoe")).thenReturn(Optional.of(sampleUser));
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByUserNameForUpdate("johndoe")).thenReturn(Optional.of(sampleUser));
             when(userRepository.saveAndFlush(sampleUser)).thenReturn(sampleUser);
             when(userMapper.toDTO(sampleUser)).thenReturn(sampleUserDto);
 
             UserResponseDto result = userService.updateCurrentUser("johndoe", request);
 
             assertNotNull(result);
+            verify(userRepository, times(1)).findByUserNameForUpdate("johndoe");
             verify(userMapper, times(1)).updateEntityFromDto(eq(request), eq(sampleUser));
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
         }
 
         @Test
-        @DisplayName("updateUser - When valid input and no duplicates, should update and return DTO")
+        @DisplayName("updateUser - When valid input and no duplicates, should lock user, update and return DTO")
         void updateUser_Success() {
             UserRequestDto request = UserRequestDto.builder()
                     .name("New Name")
@@ -234,7 +234,7 @@ class UserServiceImplTest {
                     .email("new@example.com")
                     .build();
 
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
             when(userRepository.existsByUserName("newusername")).thenReturn(false);
             when(userRepository.existsByEmail("new@example.com")).thenReturn(false);
             when(userRepository.saveAndFlush(sampleUser)).thenReturn(sampleUser);
@@ -243,6 +243,7 @@ class UserServiceImplTest {
             UserResponseDto result = userService.updateUser(1, request);
 
             assertNotNull(result);
+            verify(userRepository, times(1)).findByIdForUpdate(1);
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
         }
 
@@ -255,11 +256,11 @@ class UserServiceImplTest {
                     .email("john@example.com")
                     .build();
 
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
             when(userRepository.existsByUserName("takenusername")).thenReturn(true);
 
             assertThrows(UserAlreadyExistException.class, () -> userService.updateUser(1, request));
-            verify(userRepository, never()).save(any());
+            verify(userRepository, never()).saveAndFlush(any());
         }
 
         @Test
@@ -271,11 +272,11 @@ class UserServiceImplTest {
                     .email("taken@example.com")
                     .build();
 
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
             when(userRepository.existsByEmail("taken@example.com")).thenReturn(true);
 
             assertThrows(UserAlreadyExistException.class, () -> userService.updateUser(1, request));
-            verify(userRepository, never()).save(any());
+            verify(userRepository, never()).saveAndFlush(any());
         }
     }
 
@@ -385,10 +386,10 @@ class UserServiceImplTest {
         }
 
         @Test
-        @DisplayName("restoreUser - When user was deleted, should set deleted = false and return restored DTO")
+        @DisplayName("restoreUser - When user was deleted, should lock user, set deleted = false and return restored DTO")
         void restoreUser_WhenDeleted_Success() {
             sampleUser.setDeleted(true);
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
             when(userRepository.save(sampleUser)).thenReturn(sampleUser);
             when(userMapper.toDTO(sampleUser)).thenReturn(sampleUserDto);
 
@@ -396,6 +397,7 @@ class UserServiceImplTest {
 
             assertNotNull(result);
             assertFalse(sampleUser.isDeleted());
+            verify(userRepository, times(1)).findByIdForUpdate(1);
             verify(userRepository, times(1)).save(sampleUser);
         }
 
@@ -403,7 +405,7 @@ class UserServiceImplTest {
         @DisplayName("restoreUser - When user is already active, should return DTO directly without saving")
         void restoreUser_WhenAlreadyActive_ReturnsDirectly() {
             sampleUser.setDeleted(false);
-            when(userRepository.findById(1)).thenReturn(Optional.of(sampleUser));
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
             when(userMapper.toDTO(sampleUser)).thenReturn(sampleUserDto);
 
             UserResponseDto result = userService.restoreUser(1);
@@ -415,7 +417,7 @@ class UserServiceImplTest {
         @Test
         @DisplayName("restoreUser - When user not found, should throw UserNotFoundException")
         void restoreUser_NotFound_ThrowsException() {
-            when(userRepository.findById(99)).thenReturn(Optional.empty());
+            when(userRepository.findByIdForUpdate(99)).thenReturn(Optional.empty());
 
             assertThrows(UserNotFoundException.class, () -> userService.restoreUser(99));
         }

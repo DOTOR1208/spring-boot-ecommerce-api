@@ -7,6 +7,7 @@ public enum ErrorCode {
     MAX,
     MIN,
     ALREADY_EXIST,
+    CONFLICT,
     UNAUTHORIZED,
     FORBIDDEN,
     METHOD_NOT_ALLOWED,
