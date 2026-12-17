@@ -30,6 +30,7 @@ import com.ecommerce.dto.request.LogoutRequest;
 import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
+import com.ecommerce.dto.request.UserRequestDto;
 import com.ecommerce.model.User;
 import com.ecommerce.service.RefreshTokenService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -1214,6 +1215,287 @@ class AuthIntegrationTest extends BaseIntegrationTest {
             }
             assertThat(okCount).isEqualTo(1L);
             assertThat(conflictCount).isEqualTo(threadCount - 1);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C9 - Concurrency Whoami vs Delete User: overlap permitted during delete, subsequent whoami always 401")
+    void whoamiAndDeleteUser_ConcurrentRequests_SubsequentWhoamiRejected() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c9_whoami_delete");
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C9 User")
+                .userName("c9_whoami_user")
+                .email("c9_whoami_user@example.com")
+                .password("Concurrency123!")
+                .build();
+        Integer userId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                .getBody().get("data").get("id").asInt();
+        String accessToken = restTemplate.postForEntity("/api/auth/signin",
+                SignInRequest.builder().userName("c9_whoami_user").password("Concurrency123!").build(),
+                JsonNode.class).getBody().get("data").get("token").asText();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(2);
+            CountDownLatch startLatch = new CountDownLatch(1);
+
+            Future<ResponseEntity<JsonNode>> whoamiFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                        new HttpEntity<>(createAuthHeaders(accessToken)), JsonNode.class);
+            });
+
+            Future<ResponseEntity<JsonNode>> deleteFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.exchange("/api/users/" + userId, HttpMethod.DELETE,
+                        new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+            });
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            ResponseEntity<JsonNode> whoamiRes = whoamiFuture.get(15, TimeUnit.SECONDS);
+            ResponseEntity<JsonNode> deleteRes = deleteFuture.get(15, TimeUnit.SECONDS);
+
+            assertThat(deleteRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(whoamiRes.getStatusCode()).isIn(HttpStatus.OK, HttpStatus.UNAUTHORIZED, HttpStatus.NOT_FOUND);
+
+            // After delete completes, subsequent whoami must always be rejected
+            assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                    new HttpEntity<>(createAuthHeaders(accessToken)), JsonNode.class).getStatusCode())
+                    .isEqualTo(HttpStatus.UNAUTHORIZED);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C10 - Concurrency Update Profile vs Delete User: deleted user cannot remain active or be modified after delete")
+    void updateProfileAndDeleteUser_ConcurrentRequests_SerializedWithUserXLock() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c10_update_delete");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 3; round++) {
+                String username = "c10_user_" + round;
+                SignUpRequest signUp = SignUpRequest.builder()
+                        .name("C10 User " + round)
+                        .userName(username)
+                        .email(username + "@example.com")
+                        .password("Concurrency123!")
+                        .build();
+                Integer userId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                        .getBody().get("data").get("id").asInt();
+                String accessToken = restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName(username).password("Concurrency123!").build(),
+                        JsonNode.class).getBody().get("data").get("token").asText();
+
+                CountDownLatch readyLatch = new CountDownLatch(2);
+                CountDownLatch startLatch = new CountDownLatch(1);
+
+                UserRequestDto updateReq = UserRequestDto.builder()
+                        .name("Updated C10 " + round)
+                        .userName(username)
+                        .email(username + "@example.com")
+                        .build();
+
+                Future<ResponseEntity<JsonNode>> updateFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/users/me", HttpMethod.PUT,
+                            new HttpEntity<>(updateReq, createAuthHeaders(accessToken)), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> deleteFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/users/" + userId, HttpMethod.DELETE,
+                            new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+                });
+
+                assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                startLatch.countDown();
+
+                ResponseEntity<JsonNode> updateRes = updateFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> deleteRes = deleteFuture.get(15, TimeUnit.SECONDS);
+
+                assertThat(deleteRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(updateRes.getStatusCode()).isIn(HttpStatus.OK, HttpStatus.NOT_FOUND, HttpStatus.UNAUTHORIZED);
+
+                User finalUser = userRepository.findById(userId).orElseThrow();
+                assertThat(finalUser.isDeleted()).isTrue();
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C12 - Concurrency Restore User vs Delete User: zero deadlock, consistent DB state, old sessions stay revoked")
+    void restoreAndDeleteUser_ConcurrentRequests_ConsistentStateAndOldSessionsRevoked() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c12_restore_delete");
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C12 User")
+                .userName("c12_restore_delete")
+                .email("c12_restore_delete@example.com")
+                .password("Concurrency123!")
+                .build();
+        Integer userId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                .getBody().get("data").get("id").asInt();
+        String oldRt = restTemplate.postForEntity("/api/auth/signin",
+                SignInRequest.builder().userName("c12_restore_delete").password("Concurrency123!").build(),
+                JsonNode.class).getBody().get("data").get("refreshToken").asText();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(2);
+            CountDownLatch startLatch = new CountDownLatch(1);
+
+            Future<ResponseEntity<JsonNode>> deleteFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.exchange("/api/users/" + userId, HttpMethod.DELETE,
+                        new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+            });
+
+            Future<ResponseEntity<JsonNode>> restoreFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.exchange("/api/users/" + userId + "/restore", HttpMethod.PUT,
+                        new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+            });
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            ResponseEntity<JsonNode> deleteRes = deleteFuture.get(15, TimeUnit.SECONDS);
+            ResponseEntity<JsonNode> restoreRes = restoreFuture.get(15, TimeUnit.SECONDS);
+
+            assertThat(deleteRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(restoreRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+            // Even if restore committed after delete, old refresh token revoked by delete must NEVER become valid again
+            assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                    new RefreshTokenRequest(oldRt), JsonNode.class).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C13 - Concurrency Restore User vs Sign In: serialized cleanly and post-restore sign-in always succeeds")
+    void restoreAndSignIn_ConcurrentRequests_SerializedAndPostRestoreSignInSucceeds() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c13_restore_signin");
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C13 User")
+                .userName("c13_restore_signin")
+                .email("c13_restore_signin@example.com")
+                .password("Concurrency123!")
+                .build();
+        Integer userId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                .getBody().get("data").get("id").asInt();
+
+        // Soft-delete first
+        assertThat(restTemplate.exchange("/api/users/" + userId, HttpMethod.DELETE,
+                new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(2);
+            CountDownLatch startLatch = new CountDownLatch(1);
+
+            Future<ResponseEntity<JsonNode>> restoreFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.exchange("/api/users/" + userId + "/restore", HttpMethod.PUT,
+                        new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+            });
+
+            Future<ResponseEntity<JsonNode>> signInFuture = executor.submit(() -> {
+                readyLatch.countDown();
+                startLatch.await(5, TimeUnit.SECONDS);
+                return restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName("c13_restore_signin").password("Concurrency123!").build(),
+                        JsonNode.class);
+            });
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            ResponseEntity<JsonNode> restoreRes = restoreFuture.get(15, TimeUnit.SECONDS);
+            ResponseEntity<JsonNode> signInRes = signInFuture.get(15, TimeUnit.SECONDS);
+
+            assertThat(restoreRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(signInRes.getStatusCode()).isIn(HttpStatus.OK, HttpStatus.UNAUTHORIZED);
+
+            // After restore completes, fresh sign-in must succeed
+            assertThat(restTemplate.postForEntity("/api/auth/signin",
+                    SignInRequest.builder().userName("c13_restore_signin").password("Concurrency123!").build(),
+                    JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("C14 - Concurrent User Updates (admin updateUser vs user updateCurrentUser): serialized cleanly with zero errors")
+    void updateUserAndUpdateCurrentUser_ConcurrentRequests_SerializedWithoutErrors() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c14_concurrent_update");
+        SignUpRequest signUp = SignUpRequest.builder()
+                .name("C14 Initial")
+                .userName("c14_concurrent_user")
+                .email("c14_concurrent_user@example.com")
+                .password("Concurrency123!")
+                .build();
+        Integer userId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                .getBody().get("data").get("id").asInt();
+        String userToken = restTemplate.postForEntity("/api/auth/signin",
+                SignInRequest.builder().userName("c14_concurrent_user").password("Concurrency123!").build(),
+                JsonNode.class).getBody().get("data").get("token").asText();
+
+        int threadCount = 4;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        try {
+            CountDownLatch readyLatch = new CountDownLatch(threadCount);
+            CountDownLatch startLatch = new CountDownLatch(1);
+            List<Future<ResponseEntity<JsonNode>>> futures = new ArrayList<>();
+
+            for (int i = 0; i < threadCount; i++) {
+                final int idx = i;
+                final boolean asAdmin = (i % 2 == 0);
+                futures.add(executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    UserRequestDto req = UserRequestDto.builder()
+                            .name("C14 Name " + idx)
+                            .userName("c14_concurrent_user")
+                            .email("c14_concurrent_user@example.com")
+                            .build();
+                    if (asAdmin) {
+                        return restTemplate.exchange("/api/users/" + userId, HttpMethod.PUT,
+                                new HttpEntity<>(req, createAuthHeaders(adminToken)), JsonNode.class);
+                    }
+                    return restTemplate.exchange("/api/users/me", HttpMethod.PUT,
+                            new HttpEntity<>(req, createAuthHeaders(userToken)), JsonNode.class);
+                }));
+            }
+
+            assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            startLatch.countDown();
+
+            for (Future<ResponseEntity<JsonNode>> future : futures) {
+                ResponseEntity<JsonNode> res = future.get(15, TimeUnit.SECONDS);
+                assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);
+            }
+
+            User finalUser = userRepository.findById(userId).orElseThrow();
+            assertThat(finalUser.getName()).startsWith("C14 Name ");
+            assertThat(finalUser.isDeleted()).isFalse();
         } finally {
             executor.shutdown();
         }

@@ -86,8 +86,10 @@ public class UserServiceImpl implements UserService {
     @Transactional
     public UserResponseDto updateCurrentUser(final String username, final UserRequestDto request) {
         log.info("Updating current user profile for username: '{}'", username);
-        User user = getUserEntityByUsername(username);
-        return updateUser(user.getId(), request);
+        User user = this.userRepository.findByUserNameForUpdate(username)
+                .filter(u -> !u.isDeleted())
+                .orElseThrow(() -> new UserNotFoundException(String.format("User not found with username: %s", username)));
+        return applyUserUpdate(user, request);
     }
 
     @Override
@@ -126,10 +128,14 @@ public class UserServiceImpl implements UserService {
     public UserResponseDto updateUser(final Integer id, final UserRequestDto request) {
         log.info("Updating user with ID: {}", id);
 
-        User user = this.userRepository.findById(id)
+        User user = this.userRepository.findByIdForUpdate(id)
                 .filter(u -> !u.isDeleted())
                 .orElseThrow(() -> new UserNotFoundException(String.format("User not found with id: %d", id)));
 
+        return applyUserUpdate(user, request);
+    }
+
+    private UserResponseDto applyUserUpdate(final User user, final UserRequestDto request) {
         if (!user.getUserName().equals(request.getUserName()) && this.userRepository.existsByUserName(request.getUserName())) {
             log.warn("Update user failed: username '{}' already exists", request.getUserName());
             throw new UserAlreadyExistException(String.format("User with username '%s' already exists", request.getUserName()));
@@ -153,7 +159,7 @@ public class UserServiceImpl implements UserService {
             }
             throw ex;
         }
-        log.info("User with ID: {} updated successfully", id);
+        log.info("User with ID: {} updated successfully", user.getId());
 
         return this.userMapper.toDTO(updatedUser);
     }
@@ -179,7 +185,7 @@ public class UserServiceImpl implements UserService {
     public UserResponseDto restoreUser(final Integer id) {
         log.info("Restoring soft-deleted user with ID: {}", id);
 
-        User user = this.userRepository.findById(id)
+        User user = this.userRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new UserNotFoundException(String.format("User not found with id: %d", id)));
 
         if (!user.isDeleted()) {

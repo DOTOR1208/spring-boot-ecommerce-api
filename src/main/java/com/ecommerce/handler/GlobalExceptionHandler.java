@@ -3,6 +3,7 @@ package com.ecommerce.handler;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
@@ -50,6 +51,20 @@ public class GlobalExceptionHandler {
     public ErrorResponse handleUserAlreadyExist(final UserAlreadyExistException exception) {
         log.warn("Conflict detected [{}]: {}", exception.getDomain(), exception.getMessage());
         return ErrorResponse.of(exception.getErrorCode(), exception.getDomain(), exception.getMessage());
+    }
+
+    /**
+     * Handles transient database locking / deadlock conflicts
+     */
+    @ResponseStatus(HttpStatus.CONFLICT)
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    public ErrorResponse handlePessimisticLockingFailure(final PessimisticLockingFailureException exception) {
+        log.warn("Database lock conflict detected: {}", exception.getMessage());
+        return ErrorResponse.of(
+                ErrorCode.CONFLICT,
+                "system",
+                "Resource is currently locked by a concurrent operation. Please retry."
+        );
     }
 
     /**
