@@ -16,6 +16,7 @@ import static org.mockito.Mockito.when;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -32,13 +33,16 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.ChangeUserRolesRequest;
 import com.ecommerce.dto.request.UserRequestDto;
 import com.ecommerce.dto.response.UserResponseDto;
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.UserAlreadyExistException;
 import com.ecommerce.exception.UserNotFoundException;
 import com.ecommerce.mapper.UserMapper;
+import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.impl.UserServiceImpl;
 
@@ -47,6 +51,9 @@ class UserServiceImplTest {
 
     @Mock
     private UserRepository userRepository;
+
+    @Mock
+    private RoleRepository roleRepository;
 
     @Mock
     private UserMapper userMapper;
@@ -420,6 +427,109 @@ class UserServiceImplTest {
             when(userRepository.findByIdForUpdate(99)).thenReturn(Optional.empty());
 
             assertThrows(UserNotFoundException.class, () -> userService.restoreUser(99));
+        }
+    }
+
+    @Nested
+    @DisplayName("Change User Roles Tests")
+    class ChangeUserRolesTests {
+
+        @Test
+        @DisplayName("changeUserRoles - When roles change, locks user, saves, and revokes all sessions")
+        void changeUserRoles_ChangedRoles_UpdatesAndRevokesSessions() {
+            Role userRole = Role.builder().id(1).name("USER").build();
+            Role adminRole = Role.builder().id(2).name("ADMIN").build();
+            sampleUser.setRoles(List.of(userRole));
+
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of("ADMIN"))
+                    .build();
+
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
+            when(roleRepository.findFirstByName("ADMIN")).thenReturn(Optional.of(adminRole));
+            when(userRepository.saveAndFlush(sampleUser)).thenReturn(sampleUser);
+            when(userMapper.toDTO(sampleUser)).thenReturn(sampleUserDto);
+
+            UserResponseDto result = userService.changeUserRoles(1, request, "superadmin");
+
+            assertNotNull(result);
+            assertEquals(List.of(adminRole), sampleUser.getRoles());
+            verify(userRepository).findByIdForUpdate(1);
+            verify(userRepository).saveAndFlush(sampleUser);
+            verify(refreshTokenService).revokeAllUserRefreshTokens(sampleUser);
+            verify(tokenBlacklistService).revokeAllUserAccessTokens("johndoe");
+        }
+
+        @Test
+        @DisplayName("changeUserRoles - When roles are unchanged, returns DTO without revoking sessions")
+        void changeUserRoles_UnchangedRoles_SkipsSessionRevocation() {
+            Role userRole = Role.builder().id(1).name("USER").build();
+            sampleUser.setRoles(List.of(userRole));
+
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of("ROLE_USER"))
+                    .build();
+
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
+            when(roleRepository.findFirstByName("USER")).thenReturn(Optional.of(userRole));
+            when(userMapper.toDTO(sampleUser)).thenReturn(sampleUserDto);
+
+            UserResponseDto result = userService.changeUserRoles(1, request, "superadmin");
+
+            assertNotNull(result);
+            verify(userRepository, never()).saveAndFlush(any());
+            verify(refreshTokenService, never()).revokeAllUserRefreshTokens(any());
+            verify(tokenBlacklistService, never()).revokeAllUserAccessTokens(any());
+        }
+
+        @Test
+        @DisplayName("changeUserRoles - When admin attempts self-demotion, throws BadRequestException")
+        void changeUserRoles_SelfDemotion_ThrowsBadRequest() {
+            Role userRole = Role.builder().id(1).name("USER").build();
+            Role adminRole = Role.builder().id(2).name("ADMIN").build();
+            sampleUser.setRoles(List.of(adminRole));
+
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of("USER"))
+                    .build();
+
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
+            when(roleRepository.findFirstByName("USER")).thenReturn(Optional.of(userRole));
+
+            assertThrows(BadRequestException.class,
+                    () -> userService.changeUserRoles(1, request, "johndoe"));
+            verify(userRepository, never()).saveAndFlush(any());
+            verify(refreshTokenService, never()).revokeAllUserRefreshTokens(any());
+        }
+
+        @Test
+        @DisplayName("changeUserRoles - When role does not exist, throws BadRequestException")
+        void changeUserRoles_UnknownRole_ThrowsBadRequest() {
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of("UNKNOWN"))
+                    .build();
+
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
+            when(roleRepository.findFirstByName("UNKNOWN")).thenReturn(Optional.empty());
+            when(roleRepository.findFirstByName("ROLE_UNKNOWN")).thenReturn(Optional.empty());
+
+            assertThrows(BadRequestException.class,
+                    () -> userService.changeUserRoles(1, request, "superadmin"));
+            verify(userRepository, never()).saveAndFlush(any());
+        }
+
+        @Test
+        @DisplayName("changeUserRoles - When user is soft-deleted, throws UserNotFoundException")
+        void changeUserRoles_DeletedUser_ThrowsNotFound() {
+            sampleUser.setDeleted(true);
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of("ADMIN"))
+                    .build();
+
+            when(userRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleUser));
+
+            assertThrows(UserNotFoundException.class,
+                    () -> userService.changeUserRoles(1, request, "superadmin"));
         }
     }
 }

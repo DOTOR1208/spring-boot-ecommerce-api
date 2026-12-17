@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +38,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.ChangeUserRolesRequest;
 import com.ecommerce.dto.request.UserRequestDto;
 import com.ecommerce.dto.response.UserResponseDto;
 import com.ecommerce.exception.BadRequestException;
@@ -304,6 +306,60 @@ class UserControllerTest {
                     .andExpect(jsonPath("$.data.id").value(1));
 
             verify(userService).restoreUser(1);
+        }
+
+        @Test
+        @DisplayName("PUT /api/users/{id}/roles - When user has ROLE_ADMIN, changes roles and returns 200 OK")
+        void changeUserRoles_AsAdmin_Success() throws Exception {
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of("ADMIN"))
+                    .build();
+            when(userService.changeUserRoles(eq(1), any(ChangeUserRolesRequest.class), eq("admin")))
+                    .thenReturn(sampleUserDto);
+
+            mockMvc.perform(put("/api/users/1/roles")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.operationType").value("SUCCESS"))
+                    .andExpect(jsonPath("$.data.id").value(1));
+
+            verify(userService).changeUserRoles(eq(1), any(ChangeUserRolesRequest.class), eq("admin"));
+        }
+
+        @Test
+        @DisplayName("PUT /api/users/{id}/roles - When user has ROLE_USER, returns 403 Forbidden")
+        void changeUserRoles_AsUser_Returns403Forbidden() throws Exception {
+            Authentication userAuth = new UsernamePasswordAuthenticationToken(
+                    customUserDetails, null, customUserDetails.getAuthorities());
+            SecurityContextHolder.getContext().setAuthentication(userAuth);
+
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of("ADMIN"))
+                    .build();
+
+            mockMvc.perform(put("/api/users/1/roles")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+            verify(userService, never()).changeUserRoles(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("PUT /api/users/{id}/roles - When roles set is empty, returns 400 Bad Request")
+        void changeUserRoles_EmptyRoles_Returns400BadRequest() throws Exception {
+            ChangeUserRolesRequest request = ChangeUserRolesRequest.builder()
+                    .roles(Set.of())
+                    .build();
+
+            mockMvc.perform(put("/api/users/1/roles")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isBadRequest());
+
+            verify(userService, never()).changeUserRoles(any(), any(), any());
         }
     }
 }

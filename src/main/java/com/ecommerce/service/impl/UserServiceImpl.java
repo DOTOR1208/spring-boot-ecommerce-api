@@ -1,6 +1,11 @@
 package com.ecommerce.service.impl;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
@@ -10,14 +15,18 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import com.ecommerce.constant.SecurityRole;
 import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.ChangeUserRolesRequest;
 import com.ecommerce.dto.request.UserRequestDto;
 import com.ecommerce.dto.response.UserResponseDto;
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.UserAlreadyExistException;
 import com.ecommerce.exception.UserNotFoundException;
 import com.ecommerce.mapper.UserMapper;
+import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.TokenBlacklistService;
@@ -33,6 +42,7 @@ import lombok.extern.slf4j.Slf4j;
 public class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
+    private final RoleRepository roleRepository;
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final RefreshTokenService refreshTokenService;
@@ -198,6 +208,59 @@ public class UserServiceImpl implements UserService {
         log.info("User with ID: {} successfully restored", id);
 
         return this.userMapper.toDTO(restoredUser);
+    }
+
+    @Override
+    @Transactional
+    public UserResponseDto changeUserRoles(final Integer id, final ChangeUserRolesRequest request, final String actorUsername) {
+        log.info("Changing roles for user ID: {} by actor '{}'", id, actorUsername);
+
+        User user = this.userRepository.findByIdForUpdate(id)
+                .filter(u -> !u.isDeleted())
+                .orElseThrow(() -> new UserNotFoundException(String.format("User not found with id: %d", id)));
+
+        Set<Role> resolvedRoles = new LinkedHashSet<>();
+        for (String rawRole : request.getRoles()) {
+            String normalized = rawRole.trim().toUpperCase(Locale.ROOT);
+            if (normalized.startsWith("ROLE_")) {
+                normalized = normalized.substring(5);
+            }
+            final String lookupName = normalized;
+            Role role = this.roleRepository.findFirstByName(lookupName)
+                    .or(() -> this.roleRepository.findFirstByName("ROLE_" + lookupName))
+                    .orElseThrow(() -> new BadRequestException("Role not found: " + rawRole));
+            resolvedRoles.add(role);
+        }
+
+        if (user.getUserName().equals(actorUsername)) {
+            boolean keepsAdmin = resolvedRoles.stream().anyMatch(role ->
+                    SecurityRole.ROLE_ADMIN.equalsIgnoreCase(role.getName())
+                            || ("ROLE_" + SecurityRole.ROLE_ADMIN).equalsIgnoreCase(role.getName()));
+            if (!keepsAdmin) {
+                log.warn("Admin '{}' attempted to remove their own ADMIN role", actorUsername);
+                throw new BadRequestException("Admin cannot remove their own ADMIN role");
+            }
+        }
+
+        Set<String> existingRoleNames = user.getRoles().stream()
+                .map(Role::getName)
+                .collect(Collectors.toSet());
+        Set<String> targetRoleNames = resolvedRoles.stream()
+                .map(Role::getName)
+                .collect(Collectors.toSet());
+
+        if (existingRoleNames.equals(targetRoleNames)) {
+            log.info("Roles unchanged for user ID: {}; skipping session revocation", id);
+            return this.userMapper.toDTO(user);
+        }
+
+        user.setRoles(new ArrayList<>(resolvedRoles));
+        User updatedUser = this.userRepository.saveAndFlush(user);
+        this.refreshTokenService.revokeAllUserRefreshTokens(updatedUser);
+        this.tokenBlacklistService.revokeAllUserAccessTokens(updatedUser.getUserName());
+        log.info("Updated roles to {} and revoked active sessions for user ID: {}", targetRoleNames, id);
+
+        return this.userMapper.toDTO(updatedUser);
     }
 
     @Override

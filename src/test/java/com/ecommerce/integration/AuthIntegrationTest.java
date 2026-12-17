@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,6 +27,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 
 import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.ChangeUserRolesRequest;
 import com.ecommerce.dto.request.LogoutRequest;
 import com.ecommerce.dto.request.RefreshTokenRequest;
 import com.ecommerce.dto.request.SignInRequest;
@@ -1496,6 +1498,165 @@ class AuthIntegrationTest extends BaseIntegrationTest {
             User finalUser = userRepository.findById(userId).orElseThrow();
             assertThat(finalUser.getName()).startsWith("C14 Name ");
             assertThat(finalUser.isDeleted()).isFalse();
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("Change User Roles E2E: revokes active sessions and enforces updated authorization on re-login")
+    void changeUserRoles_DemoteAdminToUser_RevokesSessionsAndEnforcesNewRole() {
+        String superAdminToken = createAdminAndGetToken("super_admin_role_e2e");
+        String targetAdminToken = createAdminAndGetToken("target_admin_e2e");
+        User targetAdmin = userRepository.findByUserName("target_admin_e2e").orElseThrow();
+
+        String targetRt = restTemplate.postForEntity("/api/auth/signin",
+                SignInRequest.builder().userName("target_admin_e2e").password("AdminPass123!").build(),
+                JsonNode.class).getBody().get("data").get("refreshToken").asText();
+
+        ChangeUserRolesRequest demoteReq = ChangeUserRolesRequest.builder()
+                .roles(Set.of("USER"))
+                .build();
+        ResponseEntity<JsonNode> changeRes = restTemplate.exchange(
+                "/api/users/" + targetAdmin.getId() + "/roles",
+                HttpMethod.PUT,
+                new HttpEntity<>(demoteReq, createAuthHeaders(superAdminToken)),
+                JsonNode.class
+        );
+        assertThat(changeRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // Old AT and RT must be revoked immediately
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(targetAdminToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                new RefreshTokenRequest(targetRt), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        // Re-login gets fresh AT with USER role only -> admin endpoint returns 403 Forbidden
+        String freshUserToken = restTemplate.postForEntity("/api/auth/signin",
+                SignInRequest.builder().userName("target_admin_e2e").password("AdminPass123!").build(),
+                JsonNode.class).getBody().get("data").get("token").asText();
+        assertThat(restTemplate.exchange("/api/users", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(freshUserToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    @DisplayName("C11 - Concurrency Change Role vs Delete User: serialized cleanly with zero deadlock")
+    void changeUserRolesAndDeleteUser_ConcurrentRequests_SerializedWithoutDeadlock() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_c11_role_delete");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 3; round++) {
+                String username = "c11_target_" + round;
+                SignUpRequest signUp = SignUpRequest.builder()
+                        .name("C11 Target " + round)
+                        .userName(username)
+                        .email(username + "@example.com")
+                        .password("Concurrency123!")
+                        .build();
+                Integer userId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                        .getBody().get("data").get("id").asInt();
+
+                CountDownLatch readyLatch = new CountDownLatch(2);
+                CountDownLatch startLatch = new CountDownLatch(1);
+                ChangeUserRolesRequest promoteReq = ChangeUserRolesRequest.builder()
+                        .roles(Set.of("ADMIN"))
+                        .build();
+
+                Future<ResponseEntity<JsonNode>> roleFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/users/" + userId + "/roles", HttpMethod.PUT,
+                            new HttpEntity<>(promoteReq, createAuthHeaders(adminToken)), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> deleteFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/users/" + userId, HttpMethod.DELETE,
+                            new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class);
+                });
+
+                assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                startLatch.countDown();
+
+                ResponseEntity<JsonNode> roleRes = roleFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> deleteRes = deleteFuture.get(15, TimeUnit.SECONDS);
+
+                assertThat(deleteRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(roleRes.getStatusCode()).isIn(HttpStatus.OK, HttpStatus.NOT_FOUND);
+
+                User finalUser = userRepository.findById(userId).orElseThrow();
+                assertThat(finalUser.isDeleted()).isTrue();
+            }
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("Concurrency Change Role vs Refresh: no rotated refresh token survives role change")
+    void changeUserRolesAndRefresh_ConcurrentRequests_NoSessionSurvives() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_role_refresh_race");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 3; round++) {
+                String username = "role_refresh_" + round;
+                SignUpRequest signUp = SignUpRequest.builder()
+                        .name("Role Refresh " + round)
+                        .userName(username)
+                        .email(username + "@example.com")
+                        .password("Concurrency123!")
+                        .build();
+                Integer userId = restTemplate.postForEntity("/api/auth/signup", signUp, JsonNode.class)
+                        .getBody().get("data").get("id").asInt();
+
+                String rt1 = restTemplate.postForEntity("/api/auth/signin",
+                        SignInRequest.builder().userName(username).password("Concurrency123!").build(),
+                        JsonNode.class).getBody().get("data").get("refreshToken").asText();
+
+                CountDownLatch readyLatch = new CountDownLatch(2);
+                CountDownLatch startLatch = new CountDownLatch(1);
+                ChangeUserRolesRequest promoteReq = ChangeUserRolesRequest.builder()
+                        .roles(Set.of("USER", "ADMIN"))
+                        .build();
+
+                Future<ResponseEntity<JsonNode>> refreshFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rt1), JsonNode.class);
+                });
+
+                Future<ResponseEntity<JsonNode>> roleFuture = executor.submit(() -> {
+                    readyLatch.countDown();
+                    startLatch.await(5, TimeUnit.SECONDS);
+                    return restTemplate.exchange("/api/users/" + userId + "/roles", HttpMethod.PUT,
+                            new HttpEntity<>(promoteReq, createAuthHeaders(adminToken)), JsonNode.class);
+                });
+
+                assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                startLatch.countDown();
+
+                ResponseEntity<JsonNode> refreshRes = refreshFuture.get(15, TimeUnit.SECONDS);
+                ResponseEntity<JsonNode> roleRes = roleFuture.get(15, TimeUnit.SECONDS);
+
+                assertThat(roleRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                        new RefreshTokenRequest(rt1), JsonNode.class).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+
+                if (refreshRes.getStatusCode() == HttpStatus.OK) {
+                    String rt2 = refreshRes.getBody().get("data").get("refreshToken").asText();
+                    assertThat(restTemplate.postForEntity("/api/auth/refresh",
+                            new RefreshTokenRequest(rt2), JsonNode.class).getStatusCode())
+                            .isEqualTo(HttpStatus.BAD_REQUEST);
+                } else {
+                    assertThat(refreshRes.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                }
+            }
         } finally {
             executor.shutdown();
         }

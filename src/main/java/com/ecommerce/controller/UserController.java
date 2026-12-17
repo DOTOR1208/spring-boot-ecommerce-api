@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.ChangeUserRolesRequest;
 import com.ecommerce.dto.request.UserRequestDto;
 import com.ecommerce.dto.response.UserResponseDto;
 import com.ecommerce.envelope.SuccessResponse;
@@ -93,6 +94,16 @@ public class UserController {
     public SuccessResponse<UserResponseDto> restoreUser(@PathVariable final Integer id) {
         log.info("Received request to restore user ID: {}", id);
         return SuccessResponse.of(this.userService.restoreUser(id));
+    }
+
+    @PutMapping("/{id}/roles")
+    @PreAuthorize("hasRole('ADMIN')")
+    public SuccessResponse<UserResponseDto> changeUserRoles(
+            @PathVariable final Integer id,
+            @Valid @RequestBody final ChangeUserRolesRequest request,
+            @AuthenticationPrincipal final CustomUserDetails actor) {
+        log.info("Received request from '{}' to change roles for user ID: {}", actor.getUsername(), id);
+        return SuccessResponse.of(this.userService.changeUserRoles(id, request, actor.getUsername()));
     }
 
     @GetMapping("/search")
