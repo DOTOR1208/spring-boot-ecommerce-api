@@ -6,6 +6,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
 import com.ecommerce.dto.request.ChangePasswordRequest;
+import com.ecommerce.dto.request.ChangeUserRolesRequest;
 import com.ecommerce.dto.request.UserRequestDto;
 import com.ecommerce.dto.response.UserResponseDto;
 import com.ecommerce.model.User;
@@ -31,6 +32,8 @@ public interface UserService {
     void deleteUser(Integer id);
 
     UserResponseDto restoreUser(Integer id);
+
+    UserResponseDto changeUserRoles(Integer id, ChangeUserRolesRequest request, String actorUsername);
 
     Page<UserResponseDto> searchUsers(String keyword, Pageable pageable);
 }
