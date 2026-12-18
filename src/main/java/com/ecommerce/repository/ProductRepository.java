@@ -20,4 +20,6 @@ public interface ProductRepository extends JpaRepository<Product, Integer> {
     Optional<Product> findByItemCode(Integer itemCode);
 
     boolean existsByItemCode(Integer itemCode);
+
+    boolean existsByName(String name);
 }

@@ -17,6 +17,7 @@ import com.ecommerce.dto.request.CartRequestDto;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.request.UpdateCartItemRequest;
 import com.ecommerce.model.Cart;
+import com.ecommerce.model.Inventory;
 import com.ecommerce.model.Product;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.CartItemRepository;
@@ -97,7 +98,9 @@ class OrderCheckoutIntegrationTest extends BaseIntegrationTest {
         // Verify state changes persisted in MySQL container
         Optional<Product> updatedProduct = productRepository.findById(productId);
         assertThat(updatedProduct).isPresent();
-        assertThat(updatedProduct.get().getStock()).isEqualTo(7);
+        Optional<Inventory> updatedInventory = inventoryRepository.findById(productId);
+        assertThat(updatedInventory).isPresent();
+        assertThat(updatedInventory.get().getStock()).isEqualTo(7);
 
         User shopper = userRepository.findByUserName("shopper_mx").orElseThrow();
         Optional<Cart> userCart = cartRepository.findByUser(shopper);

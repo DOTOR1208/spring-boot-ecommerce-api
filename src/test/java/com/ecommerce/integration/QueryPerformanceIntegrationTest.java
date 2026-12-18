@@ -53,13 +53,11 @@ class QueryPerformanceIntegrationTest extends BaseIntegrationTest {
         Product p1 = productRepository.save(Product.builder()
                 .name("NPlus1 Product A")
                 .itemCode(9901)
-                .stock(100)
                 .price(10.0)
                 .build());
         Product p2 = productRepository.save(Product.builder()
                 .name("NPlus1 Product B")
                 .itemCode(9902)
-                .stock(100)
                 .price(20.0)
                 .build());
 

@@ -51,7 +51,6 @@ class CartItemRepositoryTest {
                         .itemCode(4001)
                         .manufacturer("Keychron")
                         .category("Hardware")
-                        .stock(20)
                         .price(89.99)
                         .build()
         );
@@ -63,7 +62,6 @@ class CartItemRepositoryTest {
                         .itemCode(4002)
                         .manufacturer("SteelSeries")
                         .category("Accessories")
-                        .stock(100)
                         .price(19.99)
                         .build()
         );

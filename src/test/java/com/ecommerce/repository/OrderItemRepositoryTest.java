@@ -52,7 +52,6 @@ class OrderItemRepositoryTest {
                         .itemCode(6001)
                         .manufacturer("Dell")
                         .category("Monitor")
-                        .stock(10)
                         .price(399.99)
                         .build()
         );
@@ -64,7 +63,6 @@ class OrderItemRepositoryTest {
                         .itemCode(6002)
                         .manufacturer("Logitech")
                         .category("Accessories")
-                        .stock(25)
                         .price(59.99)
                         .build()
         );

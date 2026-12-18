@@ -27,6 +27,13 @@ public interface CartMapper {
     @Mapping(target = "totalPrice", source = "cartItems", qualifiedByName = "calculateCartTotal")
     CartResponseDto toDTO(Cart cart);
 
+    default CartResponseDto toDTO(List<CartItem> items) {
+        return CartResponseDto.builder()
+                .cartItems(toItemDTOs(items))
+                .totalPrice(calculateCartTotal(items))
+                .build();
+    }
+
     @Named("calculateCartTotal")
     default Double calculateCartTotal(List<CartItem> items) {
         if (items == null || items.isEmpty()) {

@@ -17,6 +17,7 @@ import java.util.List;
 public interface ProductMapper {
 
     @Mapping(target = "id", ignore = true)
+    @Mapping(target = "version", ignore = true)
     Product toModel(ProductRequestDto dto);
 
     ProductResponseDto toDTO(Product product);
@@ -24,6 +25,7 @@ public interface ProductMapper {
     List<ProductResponseDto> toDTOs(List<Product> products);
 
     @Mapping(target = "id", ignore = true)
+    @Mapping(target = "version", ignore = true)
     @BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
     void updateEntityFromDto(ProductRequestDto dto, @MappingTarget Product product);
 }

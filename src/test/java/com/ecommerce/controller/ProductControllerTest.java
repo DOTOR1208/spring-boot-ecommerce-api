@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -33,6 +34,7 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.ecommerce.dto.request.AdjustStockRequest;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.exception.ProductNotFoundException;
@@ -245,5 +247,45 @@ class ProductControllerTest {
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
 
         verify(productService, never()).deleteProduct(any());
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    @DisplayName("PATCH /api/products/{id}/stock - When user has ROLE_ADMIN, adjusts stock and returns 200 OK")
+    void adjustStock_AsAdmin_Success() throws Exception {
+        AdjustStockRequest request = AdjustStockRequest.builder().delta(10).build();
+        ProductResponseDto updatedDto = ProductResponseDto.builder()
+                .id(1)
+                .name("MacBook Pro")
+                .itemCode(1001)
+                .stock(60)
+                .price(1999.99)
+                .build();
+        when(productService.adjustStock(eq(1), any(AdjustStockRequest.class))).thenReturn(updatedDto);
+
+        mockMvc.perform(patch("/api/products/1/stock")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.operationType").value("SUCCESS"))
+                .andExpect(jsonPath("$.data.stock").value(60));
+
+        verify(productService).adjustStock(eq(1), any(AdjustStockRequest.class));
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    @DisplayName("PATCH /api/products/{id}/stock - When user has ROLE_USER, returns 403 Forbidden")
+    void adjustStock_AsUser_Returns403Forbidden() throws Exception {
+        AdjustStockRequest request = AdjustStockRequest.builder().delta(10).build();
+
+        mockMvc.perform(patch("/api/products/1/stock")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.operationType").value("FAILURE"))
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        verify(productService, never()).adjustStock(any(), any());
     }
 }
