@@ -1,7 +1,7 @@
 package com.ecommerce.service.impl;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -15,6 +15,7 @@ import com.ecommerce.dto.response.OrderResponseDto;
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.CartNotFoundException;
 import com.ecommerce.exception.OrderNotFoundException;
+import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.mapper.OrderMapper;
 import com.ecommerce.model.Cart;
 import com.ecommerce.model.CartItem;
@@ -23,7 +24,9 @@ import com.ecommerce.model.Orders;
 import com.ecommerce.model.Product;
 import com.ecommerce.model.User;
 import com.ecommerce.model.enums.OrderStatus;
+import com.ecommerce.repository.CartItemRepository;
 import com.ecommerce.repository.CartRepository;
+import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.OrderRepository;
 import com.ecommerce.repository.ProductRepository;
 import com.ecommerce.service.OrderService;
@@ -38,7 +41,9 @@ public class OrderServiceImpl implements OrderService {
 
     private final OrderRepository orderRepository;
     private final CartRepository cartRepository;
+    private final CartItemRepository cartItemRepository;
     private final ProductRepository productRepository;
+    private final InventoryRepository inventoryRepository;
     private final OrderMapper orderMapper;
     private final ObjectProvider<CacheManager> cacheManagerProvider;
 
@@ -47,32 +52,47 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponseDto checkoutOrder(final User user) {
         log.info("Processing checkout for user: '{}'", user.getUserName());
 
-        Cart cart = this.cartRepository.findByUser(user)
+        Cart cart = this.cartRepository.findByUserForUpdate(user)
                 .orElseThrow(() -> new CartNotFoundException("Cart not found for user"));
 
-        if (cart.getCartItems() == null || cart.getCartItems().isEmpty()) {
+        List<CartItem> cartItems = this.cartItemRepository.findWithProductByCart(cart);
+        if (cartItems == null || cartItems.isEmpty()) {
             log.warn("Checkout rejected: cart is empty for user '{}'", user.getUserName());
             throw new BadRequestException("Cart is empty. Please add products to cart before checkout.");
         }
 
-        List<Product> updatedProducts = new ArrayList<>(cart.getCartItems().size());
-        for (CartItem item : cart.getCartItems()) {
-            Product product = item.getProduct();
-            if (product == null) {
+        for (CartItem item : cartItems) {
+            if (item.getProduct() == null || item.getProduct().getId() == null) {
                 throw new BadRequestException("Cart contains an invalid product item");
             }
-
-            if (product.getStock() < item.getQuantity()) {
-                log.warn("Checkout failed: insufficient stock for product '{}'. Available: {}, Requested: {}",
-                        product.getName(), product.getStock(), item.getQuantity());
-                throw new BadRequestException(String.format("Insufficient stock for product '%s'. Available: %d, Requested: %d",
-                        product.getName(), product.getStock(), item.getQuantity()));
-            }
-
-            product.setStock(product.getStock() - item.getQuantity());
-            updatedProducts.add(product);
         }
-        this.productRepository.saveAll(updatedProducts);
+
+        // Acquire Inventory row locks in deterministic productId ASC order to reduce deadlock risk
+        List<CartItem> sortedItems = cartItems.stream()
+                .sorted(Comparator.comparing(item -> item.getProduct().getId()))
+                .toList();
+
+        for (CartItem item : sortedItems) {
+            Product product = item.getProduct();
+            int updatedRows = this.inventoryRepository.deductStock(product.getId(), item.getQuantity());
+            if (updatedRows == 0) {
+                if (!this.productRepository.existsById(product.getId())) {
+                    log.warn("Checkout failed: product ID {} was deleted concurrently", product.getId());
+                    throw new ProductNotFoundException(
+                            String.format("Product not found with id: %d", product.getId()));
+                }
+                if (!this.inventoryRepository.existsById(product.getId())) {
+                    log.error("Checkout failed: inventory record missing for existing product ID {}", product.getId());
+                    throw new IllegalStateException(
+                            String.format("Inventory record missing for product id: %d", product.getId()));
+                }
+                log.warn("Checkout failed: insufficient stock for product '{}'. Requested: {}",
+                        product.getName(), item.getQuantity());
+                throw new BadRequestException(
+                        String.format("Insufficient stock for product '%s'. Requested: %d",
+                                product.getName(), item.getQuantity()));
+            }
+        }
 
         Orders order = Orders.builder()
                 .user(user)
@@ -80,7 +100,7 @@ public class OrderServiceImpl implements OrderService {
                 .status(OrderStatus.COMPLETED)
                 .build();
 
-        List<OrderItem> orderItems = cart.getCartItems().stream().map(cartItem ->
+        List<OrderItem> orderItems = sortedItems.stream().map(cartItem ->
                 OrderItem.builder()
                         .order(order)
                         .product(cartItem.getProduct())
@@ -92,8 +112,8 @@ public class OrderServiceImpl implements OrderService {
         order.setOrderItems(orderItems);
         Orders savedOrder = this.orderRepository.save(order);
 
-        cart.getCartItems().clear();
-        this.cartRepository.save(cart);
+        this.cartItemRepository.deleteByCart(cart);
+        this.cartItemRepository.flush();
 
         evictProductCaches(orderItems);
 

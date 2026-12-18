@@ -3,8 +3,8 @@ package com.ecommerce.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -28,6 +29,7 @@ import com.ecommerce.dto.response.OrderResponseDto;
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.CartNotFoundException;
 import com.ecommerce.exception.OrderNotFoundException;
+import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.mapper.OrderMapper;
 import com.ecommerce.model.Cart;
 import com.ecommerce.model.CartItem;
@@ -36,7 +38,9 @@ import com.ecommerce.model.Product;
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
 import com.ecommerce.model.enums.OrderStatus;
+import com.ecommerce.repository.CartItemRepository;
 import com.ecommerce.repository.CartRepository;
+import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.OrderRepository;
 import com.ecommerce.repository.ProductRepository;
 import com.ecommerce.service.impl.OrderServiceImpl;
@@ -52,7 +56,13 @@ class OrderServiceImplTest {
     private CartRepository cartRepository;
 
     @Mock
+    private CartItemRepository cartItemRepository;
+
+    @Mock
     private ProductRepository productRepository;
+
+    @Mock
+    private InventoryRepository inventoryRepository;
 
     @Mock
     private OrderMapper orderMapper;
@@ -80,7 +90,6 @@ class OrderServiceImplTest {
                 .id(100)
                 .name("Mechanical Keyboard")
                 .price(120.0)
-                .stock(10)
                 .build();
 
         sampleCart = Cart.builder()
@@ -114,7 +123,7 @@ class OrderServiceImplTest {
     }
 
     @Test
-    @DisplayName("checkoutOrder: Should deduct stock, snapshot price, clear cart and return OrderResponseDto")
+    @DisplayName("checkoutOrder: Should atomically deduct stock, create order, clear cart and return OrderResponseDto")
     void checkoutOrder_WhenSuccessful_ShouldDeductStockSnapshotPriceAndClearCart() {
         CartItem cartItem = CartItem.builder()
                 .id(1)
@@ -122,12 +131,11 @@ class OrderServiceImplTest {
                 .product(sampleProduct)
                 .quantity(2)
                 .build();
-        sampleCart.getCartItems().add(cartItem);
 
-        when(cartRepository.findByUser(sampleUser)).thenReturn(Optional.of(sampleCart));
-        when(productRepository.saveAll(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartItemRepository.findWithProductByCart(sampleCart)).thenReturn(List.of(cartItem));
+        when(inventoryRepository.deductStock(100, 2)).thenReturn(1);
         when(orderRepository.save(any(Orders.class))).thenReturn(sampleOrder);
-        when(cartRepository.save(any(Cart.class))).thenReturn(sampleCart);
         when(orderMapper.toSummaryDTO(sampleOrder)).thenReturn(sampleOrderSummaryDto);
 
         OrderResponseDto result = orderService.checkoutOrder(sampleUser);
@@ -136,59 +144,109 @@ class OrderServiceImplTest {
         assertEquals(50, result.getOrderId());
         assertEquals("COMPLETED", result.getStatus());
 
-        // Business Rule: Ensure stock is deducted correctly (10 - 2 = 8)
-        assertEquals(8, sampleProduct.getStock());
-        verify(productRepository, times(1)).saveAll(any());
-
-        // Verify order saved and cart cleared
+        verify(inventoryRepository, times(1)).deductStock(100, 2);
         verify(orderRepository, times(1)).save(any(Orders.class));
-        assertTrue(sampleCart.getCartItems().isEmpty());
-        verify(cartRepository, times(1)).save(sampleCart);
+        verify(cartItemRepository, times(1)).deleteByCart(sampleCart);
+        verify(cartItemRepository, times(1)).flush();
+    }
+
+    @Test
+    @DisplayName("checkoutOrder: Should deduct inventory in deterministic productId ASC order")
+    void checkoutOrder_MultipleProducts_ShouldDeductInProductIdAscOrder() {
+        Product productA = Product.builder().id(10).name("Product A").price(10.0).build();
+        Product productB = Product.builder().id(20).name("Product B").price(20.0).build();
+        CartItem itemB = CartItem.builder().id(2).cart(sampleCart).product(productB).quantity(1).build();
+        CartItem itemA = CartItem.builder().id(1).cart(sampleCart).product(productA).quantity(3).build();
+
+        when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartItemRepository.findWithProductByCart(sampleCart)).thenReturn(List.of(itemB, itemA));
+        when(inventoryRepository.deductStock(10, 3)).thenReturn(1);
+        when(inventoryRepository.deductStock(20, 1)).thenReturn(1);
+        when(orderRepository.save(any(Orders.class))).thenReturn(sampleOrder);
+        when(orderMapper.toSummaryDTO(sampleOrder)).thenReturn(sampleOrderSummaryDto);
+
+        orderService.checkoutOrder(sampleUser);
+
+        InOrder orderVerifier = inOrder(inventoryRepository);
+        orderVerifier.verify(inventoryRepository).deductStock(10, 3);
+        orderVerifier.verify(inventoryRepository).deductStock(20, 1);
     }
 
     @Test
     @DisplayName("checkoutOrder: Should throw CartNotFoundException when user has no cart")
     void checkoutOrder_WhenCartNotFound_ShouldThrowCartNotFoundException() {
-        when(cartRepository.findByUser(sampleUser)).thenReturn(Optional.empty());
+        when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.empty());
 
-        assertThrows(CartNotFoundException.class, () -> {
-            orderService.checkoutOrder(sampleUser);
-        });
+        assertThrows(CartNotFoundException.class, () -> orderService.checkoutOrder(sampleUser));
         verify(orderRepository, never()).save(any(Orders.class));
     }
 
     @Test
     @DisplayName("checkoutOrder: Should throw BadRequestException when cart is empty")
     void checkoutOrder_WhenCartIsEmpty_ShouldThrowBadRequestException() {
-        when(cartRepository.findByUser(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartItemRepository.findWithProductByCart(sampleCart)).thenReturn(List.of());
 
-        assertThrows(BadRequestException.class, () -> {
-            orderService.checkoutOrder(sampleUser);
-        });
+        assertThrows(BadRequestException.class, () -> orderService.checkoutOrder(sampleUser));
         verify(orderRepository, never()).save(any(Orders.class));
     }
 
     @Test
     @DisplayName("checkoutOrder: Should throw BadRequestException when product stock is insufficient")
     void checkoutOrder_WhenStockInsufficientAtCheckout_ShouldThrowBadRequestException() {
-        // Product stock is 1, but cart item requested 5
-        sampleProduct.setStock(1);
         CartItem cartItem = CartItem.builder()
                 .id(1)
                 .cart(sampleCart)
                 .product(sampleProduct)
                 .quantity(5)
                 .build();
-        sampleCart.getCartItems().add(cartItem);
 
-        when(cartRepository.findByUser(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartItemRepository.findWithProductByCart(sampleCart)).thenReturn(List.of(cartItem));
+        when(inventoryRepository.deductStock(100, 5)).thenReturn(0);
+        when(productRepository.existsById(100)).thenReturn(true);
+        when(inventoryRepository.existsById(100)).thenReturn(true);
 
-        assertThrows(BadRequestException.class, () -> {
-            orderService.checkoutOrder(sampleUser);
-        });
+        assertThrows(BadRequestException.class, () -> orderService.checkoutOrder(sampleUser));
+        verify(orderRepository, never()).save(any(Orders.class));
+    }
 
-        // Rollback Guarantee: Stock must remain untouched and no order created
-        assertEquals(1, sampleProduct.getStock());
+    @Test
+    @DisplayName("checkoutOrder: Should throw ProductNotFoundException when product was concurrently deleted")
+    void checkoutOrder_WhenProductDeletedConcurrently_ShouldThrowProductNotFoundException() {
+        CartItem cartItem = CartItem.builder()
+                .id(1)
+                .cart(sampleCart)
+                .product(sampleProduct)
+                .quantity(1)
+                .build();
+
+        when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartItemRepository.findWithProductByCart(sampleCart)).thenReturn(List.of(cartItem));
+        when(inventoryRepository.deductStock(100, 1)).thenReturn(0);
+        when(productRepository.existsById(100)).thenReturn(false);
+
+        assertThrows(ProductNotFoundException.class, () -> orderService.checkoutOrder(sampleUser));
+        verify(orderRepository, never()).save(any(Orders.class));
+    }
+
+    @Test
+    @DisplayName("checkoutOrder: Should throw IllegalStateException when product exists but inventory is missing")
+    void checkoutOrder_WhenInventoryMissingForExistingProduct_ShouldThrowIllegalStateException() {
+        CartItem cartItem = CartItem.builder()
+                .id(1)
+                .cart(sampleCart)
+                .product(sampleProduct)
+                .quantity(1)
+                .build();
+
+        when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.of(sampleCart));
+        when(cartItemRepository.findWithProductByCart(sampleCart)).thenReturn(List.of(cartItem));
+        when(inventoryRepository.deductStock(100, 1)).thenReturn(0);
+        when(productRepository.existsById(100)).thenReturn(true);
+        when(inventoryRepository.existsById(100)).thenReturn(false);
+
+        assertThrows(IllegalStateException.class, () -> orderService.checkoutOrder(sampleUser));
         verify(orderRepository, never()).save(any(Orders.class));
     }
 
@@ -215,7 +273,6 @@ class OrderServiceImplTest {
         when(orderRepository.findById(50)).thenReturn(Optional.of(sampleOrder));
         when(orderMapper.toDetailDTO(sampleOrder)).thenReturn(sampleOrderDetailDto);
 
-        // sampleUser is the owner (ID 1 == ID 1)
         OrderDetailResponseDto result = orderService.getOrderDetail(50, sampleUser);
 
         assertNotNull(result);
@@ -226,14 +283,12 @@ class OrderServiceImplTest {
     @Test
     @DisplayName("getOrderDetail: Should return detail when requesting user is Admin")
     void getOrderDetail_WhenUserIsAdmin_ShouldReturnDetailDto() {
-        // Order belongs to user ID 2
         User anotherUser = User.builder().id(2).userName("jane_doe").build();
         Orders anotherUserOrder = Orders.builder()
                 .id(50)
                 .user(anotherUser)
                 .build();
 
-        // Security - RBAC: Calling user has ROLE_ADMIN
         Role adminRole = Role.builder().name("ROLE_ADMIN").build();
         sampleUser.getRoles().add(adminRole);
 
@@ -249,7 +304,6 @@ class OrderServiceImplTest {
     @Test
     @DisplayName("getOrderDetail: Should throw BadRequestException when user is neither owner nor admin (Anti-IDOR)")
     void getOrderDetail_WhenUserIsNotOwnerAndNotAdmin_ShouldThrowBadRequestException() {
-        // Order belongs to user ID 2, calling user is a normal user ID 1 (not owner, no admin role)
         User anotherUser = User.builder().id(2).userName("jane_doe").build();
         Orders anotherUserOrder = Orders.builder()
                 .id(50)
@@ -258,10 +312,7 @@ class OrderServiceImplTest {
 
         when(orderRepository.findById(50)).thenReturn(Optional.of(anotherUserOrder));
 
-        // Security - Anti-IDOR: Should reject unauthorized access
-        assertThrows(BadRequestException.class, () -> {
-            orderService.getOrderDetail(50, sampleUser);
-        });
+        assertThrows(BadRequestException.class, () -> orderService.getOrderDetail(50, sampleUser));
     }
 
     @Test
@@ -269,8 +320,6 @@ class OrderServiceImplTest {
     void getOrderDetail_WhenOrderNotFound_ShouldThrowOrderNotFoundException() {
         when(orderRepository.findById(999)).thenReturn(Optional.empty());
 
-        assertThrows(OrderNotFoundException.class, () -> {
-            orderService.getOrderDetail(999, sampleUser);
-        });
+        assertThrows(OrderNotFoundException.class, () -> orderService.getOrderDetail(999, sampleUser));
     }
 }
