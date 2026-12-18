@@ -4,6 +4,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.ecommerce.dto.request.AdjustStockRequest;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.envelope.SuccessResponse;
@@ -66,6 +68,15 @@ public class ProductController {
             @Valid @RequestBody final ProductRequestDto request) {
         log.info("Received request to update product ID: {}", id);
         return SuccessResponse.of(this.productService.updateProduct(id, request));
+    }
+
+    @PatchMapping("/{id}/stock")
+    @PreAuthorize("hasRole('ADMIN')")
+    public SuccessResponse<ProductResponseDto> adjustStock(
+            @PathVariable final Integer id,
+            @Valid @RequestBody final AdjustStockRequest request) {
+        log.info("Received request to adjust stock for product ID: {} by delta: {}", id, request.getDelta());
+        return SuccessResponse.of(this.productService.adjustStock(id, request));
     }
 
     @DeleteMapping("/{id}")

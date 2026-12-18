@@ -49,7 +49,6 @@ class CartRepositoryTest {
                         .itemCode(3001)
                         .manufacturer("Logitech")
                         .category("Accessories")
-                        .stock(50)
                         .price(29.99)
                         .build()
         );

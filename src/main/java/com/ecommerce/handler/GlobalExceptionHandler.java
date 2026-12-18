@@ -6,6 +6,7 @@ import java.util.Map;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
@@ -64,6 +65,20 @@ public class GlobalExceptionHandler {
                 ErrorCode.CONFLICT,
                 "system",
                 "Resource is currently locked by a concurrent operation. Please retry."
+        );
+    }
+
+    /**
+     * Handles optimistic locking conflicts (@Version mismatch on concurrent updates)
+     */
+    @ResponseStatus(HttpStatus.CONFLICT)
+    @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
+    public ErrorResponse handleOptimisticLockingFailure(final ObjectOptimisticLockingFailureException exception) {
+        log.warn("Optimistic locking conflict detected: {}", exception.getMessage());
+        return ErrorResponse.of(
+                ErrorCode.CONFLICT,
+                "system",
+                "Resource was modified by another concurrent operation. Please refresh and retry."
         );
     }
 

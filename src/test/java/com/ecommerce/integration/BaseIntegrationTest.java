@@ -21,6 +21,7 @@ import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.ProductRepository;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
@@ -84,6 +85,9 @@ public abstract class BaseIntegrationTest {
 
     @Autowired
     protected ProductRepository productRepository;
+
+    @Autowired
+    protected InventoryRepository inventoryRepository;
 
     @Autowired
     protected PasswordEncoder passwordEncoder;

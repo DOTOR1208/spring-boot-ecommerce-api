@@ -52,7 +52,6 @@ class OrderRepositoryTest {
                         .itemCode(5001)
                         .manufacturer("Anker")
                         .category("Accessories")
-                        .stock(40)
                         .price(49.99)
                         .build()
         );

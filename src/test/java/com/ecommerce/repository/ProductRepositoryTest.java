@@ -39,7 +39,6 @@ class ProductRepositoryTest {
                 .itemCode(1001)
                 .manufacturer("Apple")
                 .category("Laptop")
-                .stock(15)
                 .price(2499.99)
                 .build();
 
@@ -49,7 +48,6 @@ class ProductRepositoryTest {
                 .itemCode(1002)
                 .manufacturer("Apple")
                 .category("Mobile")
-                .stock(30)
                 .price(999.99)
                 .build();
 
@@ -142,7 +140,6 @@ class ProductRepositoryTest {
                 .itemCode(2001)
                 .manufacturer("Apple")
                 .category("Laptop")
-                .stock(5)
                 .price(2100.0)
                 .build();
 
@@ -159,7 +156,6 @@ class ProductRepositoryTest {
                 .itemCode(1001)
                 .manufacturer("Apple")
                 .category("Laptop")
-                .stock(5)
                 .price(2100.0)
                 .build();
 

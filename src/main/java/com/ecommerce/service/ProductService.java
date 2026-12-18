@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
+import com.ecommerce.dto.request.AdjustStockRequest;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.response.ProductResponseDto;
 
@@ -19,6 +20,8 @@ public interface ProductService {
     ProductResponseDto createProduct(ProductRequestDto request);
 
     ProductResponseDto updateProduct(Integer id, ProductRequestDto request);
+
+    ProductResponseDto adjustStock(Integer id, AdjustStockRequest request);
 
     void deleteProduct(Integer id);
 

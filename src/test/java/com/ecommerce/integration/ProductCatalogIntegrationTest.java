@@ -18,6 +18,7 @@ import org.springframework.http.ResponseEntity;
 import com.ecommerce.dto.request.CartRequestDto;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.response.ProductResponseDto;
+import com.ecommerce.model.Inventory;
 import com.ecommerce.model.Product;
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -59,8 +60,10 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
         // Verify entity persisted in real MySQL container
         Optional<Product> persisted = productRepository.findByItemCode(7001);
         assertThat(persisted).isPresent();
-        assertThat(persisted.get().getStock()).isEqualTo(15);
         assertThat(persisted.get().getPrice()).isEqualTo(1999.99);
+        Optional<Inventory> persistedInventory = inventoryRepository.findById(persisted.get().getId());
+        assertThat(persistedInventory).isPresent();
+        assertThat(persistedInventory.get().getStock()).isEqualTo(15);
     }
 
     @Test
