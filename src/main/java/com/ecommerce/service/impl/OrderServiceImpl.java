@@ -7,8 +7,11 @@ import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.cache.transaction.TransactionAwareCacheDecorator;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.ecommerce.dto.response.OrderDetailResponseDto;
 import com.ecommerce.dto.response.OrderResponseDto;
@@ -128,14 +131,44 @@ public class OrderServiceImpl implements OrderService {
         if (cacheManager == null) {
             return;
         }
-        Cache productCache = cacheManager.getCache("product");
-        if (productCache != null) {
-            orderItems.forEach(item -> productCache.evict(item.getProduct().getId()));
+        List<Integer> productIds = orderItems.stream()
+                .map(item -> item.getProduct().getId())
+                .distinct()
+                .toList();
+
+        Runnable evictionTask = () -> {
+            try {
+                Cache productCache = unwrapTransactionAware(cacheManager.getCache("product"));
+                if (productCache != null) {
+                    productIds.forEach(productCache::evict);
+                }
+                Cache productsCache = unwrapTransactionAware(cacheManager.getCache("products"));
+                if (productsCache != null) {
+                    productsCache.evict("all");
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Cache Redis eviction after checkout failed (fail-open) for productIds={}: {}",
+                        productIds, ex.getMessage());
+            }
+        };
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    evictionTask.run();
+                }
+            });
+        } else {
+            evictionTask.run();
         }
-        Cache productsCache = cacheManager.getCache("products");
-        if (productsCache != null) {
-            productsCache.evict("all");
+    }
+
+    private Cache unwrapTransactionAware(final Cache cache) {
+        if (cache instanceof TransactionAwareCacheDecorator decorator) {
+            return decorator.getTargetCache();
         }
+        return cache;
     }
 
     @Override

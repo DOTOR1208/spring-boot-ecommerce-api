@@ -14,12 +14,16 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.ecommerce.dto.request.CartRequestDto;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.model.Inventory;
 import com.ecommerce.model.Product;
+import com.ecommerce.service.ProductService;
 import com.fasterxml.jackson.databind.JsonNode;
 
 @DisplayName("Product Catalog Full Integration Tests (MySQL Testcontainers)")
@@ -27,6 +31,12 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private CacheManager cacheManager;
+
+    @Autowired
+    private ProductService productService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Test
     @DisplayName("Admin create product: persists in real MySQL and returns 200 OK")
@@ -275,5 +285,67 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
         // Product GET must return fresh stock = 8 (not stale cached 10)
         ResponseEntity<JsonNode> afterCheckout = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
         assertThat(afterCheckout.getBody().get("data").get("stock").asInt()).isEqualTo(8);
+    }
+
+    @Test
+    @DisplayName("DR5: Cache eviction is deferred to AFTER_COMMIT (rollback does NOT evict valid cache)")
+    void productCacheEviction_DeferredToAfterCommit_RollbackPreservesValidCache() {
+        String adminToken = createAdminAndGetToken("admin_cache_rollback");
+        ProductRequestDto createReq = ProductRequestDto.builder()
+                .name("Keychron K2 Rollback Test")
+                .itemCode(7012)
+                .stock(15)
+                .price(120.0)
+                .build();
+        Integer productId = restTemplate.postForEntity(
+                "/api/products",
+                new HttpEntity<>(createReq, createAuthHeaders(adminToken)),
+                JsonNode.class
+        ).getBody().get("data").get("id").asInt();
+
+        // Warm up product cache with price = 120.0
+        ResponseEntity<JsonNode> warmed = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(warmed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Cache productCache = cacheManager.getCache("product");
+        assertThat(productCache).isNotNull();
+        assertThat(productCache.get(productId, ProductResponseDto.class)).isNotNull();
+        assertThat(productCache.get(productId, ProductResponseDto.class).getPrice()).isEqualTo(120.0);
+
+        // Update product inside a transaction that rolls back -> cache MUST NOT be evicted
+        TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+        txTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        txTemplate.executeWithoutResult(status -> {
+            ProductRequestDto rolledBackReq = ProductRequestDto.builder()
+                    .name("Keychron K2 Rolled Back")
+                    .itemCode(7012)
+                    .stock(15)
+                    .price(999.0)
+                    .build();
+            productService.updateProduct(productId, rolledBackReq);
+            status.setRollbackOnly();
+        });
+
+        ProductResponseDto cachedAfterRollback = productCache.get(productId, ProductResponseDto.class);
+        assertThat(cachedAfterRollback).isNotNull();
+        assertThat(cachedAfterRollback.getPrice()).isEqualTo(120.0);
+
+        // Now commit a real update -> cache MUST be evicted after commit
+        ProductRequestDto committedReq = ProductRequestDto.builder()
+                .name("Keychron K2 Committed")
+                .itemCode(7012)
+                .stock(15)
+                .price(150.0)
+                .build();
+        ResponseEntity<JsonNode> putRes = restTemplate.exchange(
+                "/api/products/" + productId,
+                HttpMethod.PUT,
+                new HttpEntity<>(committedReq, createAuthHeaders(adminToken)),
+                JsonNode.class
+        );
+        assertThat(putRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(productCache.get(productId)).isNull();
+
+        ResponseEntity<JsonNode> afterCommitGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(afterCommitGet.getBody().get("data").get("price").asDouble()).isEqualTo(150.0);
     }
 }
