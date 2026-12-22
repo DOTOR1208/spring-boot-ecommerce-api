@@ -30,6 +30,7 @@ import com.ecommerce.repository.TokenFamilyRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.TokenBlacklistService;
+import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -101,7 +102,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         this.refreshTokenRepository.save(entity);
         log.debug("Created refresh token for user '{}' in family '{}'", user.getUserName(), familyId);
 
-        return new IssuedRefreshToken(rawToken, Date.from(expiry), familyId);
+        return new IssuedRefreshToken(rawToken, Date.from(expiry), familyId, user.getTokenVersion());
     }
 
     @Override
@@ -183,8 +184,8 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         }
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
         if (family != null || revokedCount > 0) {
-            this.tokenBlacklistService.revokeFamily(familyId);
-            log.info("Revoked session family '{}' ({} active refresh token(s)) and active access tokens", familyId, revokedCount);
+            revokeFamilyOnRedisAfterCommit(familyId);
+            log.info("Revoked session family '{}' ({} active refresh token(s)) and scheduled Auth Redis sync", familyId, revokedCount);
         }
     }
 
@@ -206,12 +207,23 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         });
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
         if (revokedCount > 0) {
-            this.tokenBlacklistService.revokeFamily(familyId);
-            log.info("Revoked {} refresh token(s) and active access tokens for family '{}'", revokedCount, familyId);
+            revokeFamilyOnRedisAfterCommit(familyId);
+            log.info("Revoked {} refresh token(s) and scheduled Auth Redis sync for family '{}'", revokedCount, familyId);
             return true;
         }
         log.debug("No active refresh tokens found for family '{}'; skipping duplicate revocation and audit log", familyId);
         return false;
+    }
+
+    private void revokeFamilyOnRedisAfterCommit(final String familyId) {
+        TransactionUtils.afterCommit(() -> {
+            try {
+                this.tokenBlacklistService.revokeFamily(familyId);
+            } catch (RuntimeException ex) {
+                log.error("Failed to sync revoked family '{}' to Auth Redis after DB commit: {}",
+                        familyId, ex.getMessage());
+            }
+        });
     }
 
     @Override

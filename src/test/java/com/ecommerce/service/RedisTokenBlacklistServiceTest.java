@@ -3,12 +3,17 @@ package com.ecommerce.service;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,6 +23,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.ecommerce.service.impl.RedisTokenBlacklistService;
@@ -70,33 +76,37 @@ class RedisTokenBlacklistServiceTest {
     }
 
     @Test
-    @DisplayName("revokeAllUserAccessTokens - Stores revocation timestamp in Redis with JWT duration TTL")
-    void revokeAllUserAccessTokens_StoresTimestampInRedis() {
+    @DisplayName("updateMinTokenVersion - Executes monotonic SET_MAX Lua script with jwtDuration + clock-skew buffer TTL")
+    @SuppressWarnings("unchecked")
+    void updateMinTokenVersion_ExecutesMonotonicLuaWithBufferedTtl() {
         ReflectionTestUtils.setField(blacklistService, "jwtDurationSeconds", 900L);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        ReflectionTestUtils.setField(blacklistService, "revocationTtlBufferSeconds", 60L);
 
-        blacklistService.revokeAllUserAccessTokens("alice");
+        blacklistService.updateMinTokenVersion("alice", 3L);
 
-        verify(valueOperations).set(
-                org.mockito.ArgumentMatchers.eq("auth:revoked-before:alice"),
-                anyString(),
-                org.mockito.ArgumentMatchers.eq(Duration.ofSeconds(900L)));
+        verify(redisTemplate).execute(
+                any(RedisScript.class),
+                eq(Collections.singletonList("auth:min-token-version:alice")),
+                eq("3"),
+                eq("960000"));
     }
 
     @Test
-    @DisplayName("isIssuedBeforeRevocation - Returns true when token issuedAtMillis is older than revocation timestamp")
-    void isIssuedBeforeRevocation_OlderToken_ReturnsTrue() {
+    @DisplayName("isTokenVersionRevoked - Returns true when tokenVersion < minTokenVersion")
+    void isTokenVersionRevoked_OlderVersion_ReturnsTrue() {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get("auth:revoked-before:alice")).thenReturn("2000");
+        when(valueOperations.get("auth:min-token-version:alice")).thenReturn("3");
 
-        assertTrue(blacklistService.isIssuedBeforeRevocation("alice", 1000L));
-        assertFalse(blacklistService.isIssuedBeforeRevocation("alice", 3000L));
+        assertTrue(blacklistService.isTokenVersionRevoked("alice", 2L));
+        assertFalse(blacklistService.isTokenVersionRevoked("alice", 3L));
+        assertFalse(blacklistService.isTokenVersionRevoked("alice", 4L));
     }
 
     @Test
-    @DisplayName("revokeFamily - Stores revoked family key in Redis with Access Token TTL")
-    void revokeFamily_StoresKeyWithAccessTokenTtl() {
+    @DisplayName("revokeFamily - Stores revoked family key in Redis with jwtDuration + clock-skew buffer TTL")
+    void revokeFamily_StoresKeyWithBufferedTtl() {
         ReflectionTestUtils.setField(blacklistService, "jwtDurationSeconds", 900L);
+        ReflectionTestUtils.setField(blacklistService, "revocationTtlBufferSeconds", 60L);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         blacklistService.revokeFamily("fam-123");
@@ -104,7 +114,7 @@ class RedisTokenBlacklistServiceTest {
         verify(valueOperations).set(
                 "auth:revoked-family:fam-123",
                 "1",
-                Duration.ofSeconds(900L));
+                Duration.ofMillis(960_000L));
     }
 
     @Test
@@ -114,5 +124,31 @@ class RedisTokenBlacklistServiceTest {
 
         assertTrue(blacklistService.isFamilyRevoked("fam-123"));
         assertFalse(blacklistService.isFamilyRevoked(null));
+    }
+
+    @Test
+    @DisplayName("TV8: isTokenRevoked (1-RTT MGET) detects JTI blacklist, family revocation, and tokenVersion mismatch")
+    void isTokenRevoked_SingleMultiGet_DetectsAllThreeRevocationSignals() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        List<String> expectedKeys = List.of(
+                "auth:blacklist:jti-1",
+                "auth:revoked-family:fam-1",
+                "auth:min-token-version:alice"
+        );
+
+        // 1. Clean token
+        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList(null, null, "2"));
+        assertFalse(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 2L));
+
+        // 2. Older tokenVersion (tv=1 < min=2)
+        assertTrue(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 1L));
+
+        // 3. Revoked family
+        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList(null, "1", null));
+        assertTrue(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 5L));
+
+        // 4. Blacklisted JTI
+        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList("1", null, null));
+        assertTrue(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 5L));
     }
 }

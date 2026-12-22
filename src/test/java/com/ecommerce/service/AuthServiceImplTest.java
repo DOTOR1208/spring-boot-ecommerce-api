@@ -121,8 +121,8 @@ class AuthServiceImplTest {
                     .thenReturn(authentication);
             when(authentication.getPrincipal()).thenReturn(userDetails);
             when(refreshTokenService.createInitialSession("alice", "encoded_pass"))
-                    .thenReturn(new IssuedRefreshToken("opaque.refresh.token", refreshExpiry, "fam-1"));
-            when(jwtUtils.generateToken(userDetails, "fam-1")).thenReturn("mock.jwt.token");
+                    .thenReturn(new IssuedRefreshToken("opaque.refresh.token", refreshExpiry, "fam-1", 0L));
+            when(jwtUtils.generateToken(userDetails, "fam-1", 0L)).thenReturn("mock.jwt.token");
             when(jwtUtils.extractExpiration("mock.jwt.token")).thenReturn(expiry);
 
             SignInResponse response = authService.signIn(request);
@@ -148,7 +148,7 @@ class AuthServiceImplTest {
                     .thenReturn("new.access.token");
             when(jwtUtils.extractExpiration("new.access.token")).thenReturn(newAccessExpiry);
             when(refreshTokenService.createRefreshToken(sampleUser, "fam-1"))
-                    .thenReturn(new IssuedRefreshToken("new.refresh.token", newRefreshExpiry, "fam-1"));
+                    .thenReturn(new IssuedRefreshToken("new.refresh.token", newRefreshExpiry, "fam-1", 0L));
 
             SignInResponse response = authService.refreshToken(new RefreshTokenRequest("old.refresh.token"));
 
@@ -166,15 +166,17 @@ class AuthServiceImplTest {
         }
 
         @Test
-        @DisplayName("logoutAll - Locks user for update and revokes all refresh tokens and access tokens")
+        @DisplayName("logoutAll - Locks user, increments tokenVersion, and revokes all sessions")
         void logoutAll_ValidUser_RevokesAllSessions() {
             when(userRepository.findByUserNameForUpdate("alice")).thenReturn(Optional.of(sampleUser));
 
             authService.logoutAll("alice");
 
+            assertEquals(1L, sampleUser.getTokenVersion());
             verify(userRepository, times(1)).findByUserNameForUpdate("alice");
+            verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).revokeAllUserAccessTokens("alice");
+            verify(tokenBlacklistService, times(1)).updateMinTokenVersion("alice", 1L);
         }
 
         @Test

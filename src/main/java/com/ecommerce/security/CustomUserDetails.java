@@ -27,6 +27,13 @@ public class CustomUserDetails implements UserDetails {
     private final Set<GrantedAuthority> authorities;
     private final Set<Role> roles;
     private final boolean deleted;
+    private final long tokenVersion;
+
+    public CustomUserDetails(final String userName, final String password,
+                             final Set<GrantedAuthority> authorities,
+                             final Set<Role> roles, final boolean deleted) {
+        this(userName, password, authorities, roles, deleted, 0L);
+    }
 
     public CustomUserDetails(final User user) {
         this.userName = user.getUserName();
@@ -44,6 +51,7 @@ public class CustomUserDetails implements UserDetails {
                 .collect(Collectors.toSet());
         this.roles = user.getRoles().stream().collect(Collectors.toSet());
         this.deleted = user.isDeleted();
+        this.tokenVersion = user.getTokenVersion();
     }
 
     @Override

@@ -308,9 +308,10 @@ class UserServiceImplTest {
             userService.changePassword("johndoe", request);
 
             assertEquals("new_encoded_pass", sampleUser.getPassword());
-            verify(userRepository, times(1)).save(sampleUser);
+            assertEquals(1L, sampleUser.getTokenVersion());
+            verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).revokeAllUserAccessTokens("johndoe");
+            verify(tokenBlacklistService, times(1)).updateMinTokenVersion("johndoe", 1L);
         }
 
         @Test
@@ -377,9 +378,10 @@ class UserServiceImplTest {
             userService.deleteUser(1);
 
             assertTrue(sampleUser.isDeleted());
-            verify(userRepository, times(1)).save(sampleUser);
+            assertEquals(1L, sampleUser.getTokenVersion());
+            verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).revokeAllUserAccessTokens("johndoe");
+            verify(tokenBlacklistService, times(1)).updateMinTokenVersion("johndoe", 1L);
         }
 
         @Test
@@ -454,10 +456,11 @@ class UserServiceImplTest {
 
             assertNotNull(result);
             assertEquals(List.of(adminRole), sampleUser.getRoles());
+            assertEquals(1L, sampleUser.getTokenVersion());
             verify(userRepository).findByIdForUpdate(1);
             verify(userRepository).saveAndFlush(sampleUser);
             verify(refreshTokenService).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService).revokeAllUserAccessTokens("johndoe");
+            verify(tokenBlacklistService).updateMinTokenVersion("johndoe", 1L);
         }
 
         @Test
@@ -479,7 +482,7 @@ class UserServiceImplTest {
             assertNotNull(result);
             verify(userRepository, never()).saveAndFlush(any());
             verify(refreshTokenService, never()).revokeAllUserRefreshTokens(any());
-            verify(tokenBlacklistService, never()).revokeAllUserAccessTokens(any());
+            verify(tokenBlacklistService, never()).updateMinTokenVersion(any(), org.mockito.ArgumentMatchers.anyLong());
         }
 
         @Test

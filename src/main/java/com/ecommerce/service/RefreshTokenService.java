@@ -6,7 +6,7 @@ import com.ecommerce.model.User;
 
 public interface RefreshTokenService {
 
-    record IssuedRefreshToken(String rawToken, Date expiryDate, String familyId) {
+    record IssuedRefreshToken(String rawToken, Date expiryDate, String familyId, long tokenVersion) {
     }
 
     record RotatedSession(User user, String familyId) {

@@ -2,6 +2,7 @@ package com.ecommerce.security;
 
 import java.io.IOException;
 
+import org.springframework.dao.DataAccessException;
 import org.springframework.lang.NonNull;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -49,20 +50,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private void authenticateFromToken(final String token, final HttpServletRequest request) {
         try {
             JwtPayload payload = this.jwtUtils.parseToken(token);
-            String jti = payload.jti();
-            if (this.tokenBlacklistService.isTokenBlacklisted(jti)) {
-                log.warn("Rejected blacklisted JWT token with JTI '{}'", jti);
-                return;
-            }
-
-            if (this.tokenBlacklistService.isFamilyRevoked(payload.familyId())) {
-                log.warn("Rejected JWT token belonging to revoked family '{}'", payload.familyId());
-                return;
-            }
-
             String username = payload.username();
-            if (this.tokenBlacklistService.isIssuedBeforeRevocation(username, payload.issuedAtMillis())) {
-                log.warn("Rejected JWT token for user '{}' issued before password/session revocation", username);
+
+            if (this.tokenBlacklistService.isTokenRevoked(
+                    payload.jti(), payload.familyId(), username, payload.tokenVersion())) {
                 return;
             }
 
@@ -77,6 +68,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     SecurityContextHolder.getContext().setAuthentication(authenticationToken);
                 }
             }
+        } catch (DataAccessException ex) {
+            log.error("Auth Redis unavailable — failing closed for JWT authentication: {}", ex.getMessage());
         } catch (Exception ex) {
             log.warn("Cannot set user authentication from JWT token: {}", ex.getMessage());
         }
