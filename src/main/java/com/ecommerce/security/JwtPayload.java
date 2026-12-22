@@ -7,7 +7,7 @@ public record JwtPayload(
         String username,
         String familyId,
         Date issuedAt,
-        long issuedAtMillis,
+        long tokenVersion,
         Date expiration
 ) {
     public boolean isExpired() {

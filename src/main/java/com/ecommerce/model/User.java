@@ -50,6 +50,15 @@ public class User {
     @Builder.Default
     private boolean deleted = false;
 
+    @Column(name = "token_version", nullable = false, columnDefinition = "BIGINT NOT NULL DEFAULT 0")
+    @Builder.Default
+    private long tokenVersion = 0L;
+
+    public long incrementTokenVersion() {
+        this.tokenVersion++;
+        return this.tokenVersion;
+    }
+
     @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private Cart cart;
 

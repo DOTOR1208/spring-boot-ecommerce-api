@@ -6,11 +6,13 @@ public interface TokenBlacklistService {
 
     boolean isTokenBlacklisted(String jti);
 
-    void revokeAllUserAccessTokens(String username);
+    void updateMinTokenVersion(String username, long minVersion);
 
-    boolean isIssuedBeforeRevocation(String username, long issuedAtMillis);
+    boolean isTokenVersionRevoked(String username, long tokenVersion);
 
     void revokeFamily(String familyId);
 
     boolean isFamilyRevoked(String familyId);
+
+    boolean isTokenRevoked(String jti, String familyId, String username, long tokenVersion);
 }

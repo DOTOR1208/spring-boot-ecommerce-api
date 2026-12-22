@@ -32,6 +32,7 @@ import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.service.UserService;
 import com.ecommerce.utils.DatabaseConstraintUtils;
+import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -127,10 +128,11 @@ public class UserServiceImpl implements UserService {
         }
 
         user.setPassword(this.passwordEncoder.encode(request.getNewPassword()));
-        this.userRepository.save(user);
+        final long newVersion = user.incrementTokenVersion();
+        this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        this.tokenBlacklistService.revokeAllUserAccessTokens(username);
-        log.info("Password changed and all active sessions revoked for user: '{}'", username);
+        syncMinTokenVersionAfterCommit(username, newVersion);
+        log.info("Password changed and all active sessions revoked for user: '{}' (tokenVersion={})", username, newVersion);
     }
 
     @Override
@@ -184,10 +186,12 @@ public class UserServiceImpl implements UserService {
                 .orElseThrow(() -> new UserNotFoundException(String.format("User not found with id: %d", id)));
 
         user.setDeleted(true);
-        this.userRepository.save(user);
+        final String targetUsername = user.getUserName();
+        final long newVersion = user.incrementTokenVersion();
+        this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        this.tokenBlacklistService.revokeAllUserAccessTokens(user.getUserName());
-        log.info("User with ID: {} successfully marked as deleted and sessions revoked", id);
+        syncMinTokenVersionAfterCommit(targetUsername, newVersion);
+        log.info("User with ID: {} successfully marked as deleted and sessions revoked (tokenVersion={})", id, newVersion);
     }
 
     @Override
@@ -255,12 +259,26 @@ public class UserServiceImpl implements UserService {
         }
 
         user.setRoles(new ArrayList<>(resolvedRoles));
+        final String targetUsername = user.getUserName();
+        final long newVersion = user.incrementTokenVersion();
         User updatedUser = this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(updatedUser);
-        this.tokenBlacklistService.revokeAllUserAccessTokens(updatedUser.getUserName());
-        log.info("Updated roles to {} and revoked active sessions for user ID: {}", targetRoleNames, id);
+        syncMinTokenVersionAfterCommit(targetUsername, newVersion);
+        log.info("Updated roles to {} and revoked active sessions for user ID: {} (tokenVersion={})",
+                targetRoleNames, id, newVersion);
 
         return this.userMapper.toDTO(updatedUser);
+    }
+
+    private void syncMinTokenVersionAfterCommit(final String username, final long newVersion) {
+        TransactionUtils.afterCommit(() -> {
+            try {
+                this.tokenBlacklistService.updateMinTokenVersion(username, newVersion);
+            } catch (RuntimeException ex) {
+                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for user '{}' "
+                        + "(DB Defense-in-Depth remains active): {}", newVersion, username, ex.getMessage());
+            }
+        });
     }
 
     @Override

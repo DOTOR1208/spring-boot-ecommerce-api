@@ -36,6 +36,7 @@ import com.ecommerce.service.RefreshTokenService.RotatedSession;
 import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.DatabaseConstraintUtils;
 import com.ecommerce.utils.JwtUtils;
+import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -67,7 +68,7 @@ public class AuthServiceImpl implements AuthService {
                 userDetails.getUsername(),
                 userDetails.getPassword()
         );
-        String token = this.jwtUtils.generateToken(userDetails, refreshToken.familyId());
+        String token = this.jwtUtils.generateToken(userDetails, refreshToken.familyId(), refreshToken.tokenVersion());
         Date expiredDate = this.jwtUtils.extractExpiration(token);
 
         log.info("User '{}' authenticated successfully", request.getUserName());
@@ -165,8 +166,17 @@ public class AuthServiceImpl implements AuthService {
                 .orElseThrow(() -> new UserNotFoundException(
                         String.format("User not found with username: %s", username)));
 
+        final long newVersion = user.incrementTokenVersion();
+        this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        this.tokenBlacklistService.revokeAllUserAccessTokens(username);
-        log.info("Revoked all active sessions for user '{}'", username);
+        TransactionUtils.afterCommit(() -> {
+            try {
+                this.tokenBlacklistService.updateMinTokenVersion(username, newVersion);
+            } catch (RuntimeException ex) {
+                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for user '{}' "
+                        + "(DB Defense-in-Depth remains active): {}", newVersion, username, ex.getMessage());
+            }
+        });
+        log.info("Revoked all active sessions for user '{}' (tokenVersion={})", username, newVersion);
     }
 }
