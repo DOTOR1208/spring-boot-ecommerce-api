@@ -128,11 +128,12 @@ public class UserServiceImpl implements UserService {
         }
 
         user.setPassword(this.passwordEncoder.encode(request.getNewPassword()));
+        final Integer targetUserId = user.getId();
         final long newVersion = user.incrementTokenVersion();
         this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        syncMinTokenVersionAfterCommit(username, newVersion);
-        log.info("Password changed and all active sessions revoked for user: '{}' (tokenVersion={})", username, newVersion);
+        syncMinTokenVersionAfterCommit(targetUserId, newVersion);
+        log.info("Password changed and all active sessions revoked for userId={} (tokenVersion={})", targetUserId, newVersion);
     }
 
     @Override
@@ -186,11 +187,11 @@ public class UserServiceImpl implements UserService {
                 .orElseThrow(() -> new UserNotFoundException(String.format("User not found with id: %d", id)));
 
         user.setDeleted(true);
-        final String targetUsername = user.getUserName();
+        final Integer targetUserId = user.getId();
         final long newVersion = user.incrementTokenVersion();
         this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        syncMinTokenVersionAfterCommit(targetUsername, newVersion);
+        syncMinTokenVersionAfterCommit(targetUserId, newVersion);
         log.info("User with ID: {} successfully marked as deleted and sessions revoked (tokenVersion={})", id, newVersion);
     }
 
@@ -259,24 +260,24 @@ public class UserServiceImpl implements UserService {
         }
 
         user.setRoles(new ArrayList<>(resolvedRoles));
-        final String targetUsername = user.getUserName();
+        final Integer targetUserId = user.getId();
         final long newVersion = user.incrementTokenVersion();
         User updatedUser = this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(updatedUser);
-        syncMinTokenVersionAfterCommit(targetUsername, newVersion);
+        syncMinTokenVersionAfterCommit(targetUserId, newVersion);
         log.info("Updated roles to {} and revoked active sessions for user ID: {} (tokenVersion={})",
                 targetRoleNames, id, newVersion);
 
         return this.userMapper.toDTO(updatedUser);
     }
 
-    private void syncMinTokenVersionAfterCommit(final String username, final long newVersion) {
+    private void syncMinTokenVersionAfterCommit(final Integer userId, final long newVersion) {
         TransactionUtils.afterCommit(() -> {
             try {
-                this.tokenBlacklistService.updateMinTokenVersion(username, newVersion);
+                this.tokenBlacklistService.updateMinTokenVersion(userId, newVersion);
             } catch (RuntimeException ex) {
-                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for user '{}' "
-                        + "(DB Defense-in-Depth remains active): {}", newVersion, username, ex.getMessage());
+                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for userId={} "
+                        + "(DB strong consistency remains active): {}", newVersion, userId, ex.getMessage());
             }
         });
     }

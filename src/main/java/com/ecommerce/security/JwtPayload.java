@@ -4,6 +4,7 @@ import java.util.Date;
 
 public record JwtPayload(
         String jti,
+        Integer userId,
         String username,
         String familyId,
         Date issuedAt,

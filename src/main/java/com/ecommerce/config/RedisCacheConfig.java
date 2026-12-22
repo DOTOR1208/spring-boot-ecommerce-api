@@ -15,6 +15,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
@@ -31,15 +32,23 @@ public class RedisCacheConfig implements CachingConfigurer {
     @Primary
     public LettuceConnectionFactory redisConnectionFactory(
             @Value("${spring.data.redis.host}") final String host,
-            @Value("${spring.data.redis.port:6379}") final int port) {
-        return new LettuceConnectionFactory(new RedisStandaloneConfiguration(host, port));
+            @Value("${spring.data.redis.port:6379}") final int port,
+            @Value("${spring.data.redis.timeout:2000ms}") final Duration commandTimeout) {
+        LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
+                .commandTimeout(commandTimeout)
+                .build();
+        return new LettuceConnectionFactory(new RedisStandaloneConfiguration(host, port), clientConfig);
     }
 
     @Bean(name = "authRedisConnectionFactory")
     public LettuceConnectionFactory authRedisConnectionFactory(
             @Value("${app.redis.auth.host}") final String host,
-            @Value("${app.redis.auth.port:6379}") final int port) {
-        return new LettuceConnectionFactory(new RedisStandaloneConfiguration(host, port));
+            @Value("${app.redis.auth.port:6379}") final int port,
+            @Value("${app.redis.auth.command-timeout-ms:1500}") final long commandTimeoutMs) {
+        LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
+                .commandTimeout(Duration.ofMillis(commandTimeoutMs))
+                .build();
+        return new LettuceConnectionFactory(new RedisStandaloneConfiguration(host, port), clientConfig);
     }
 
     @Bean(name = "stringRedisTemplate")

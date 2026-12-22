@@ -1,5 +1,6 @@
 package com.ecommerce.model;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -9,6 +10,7 @@ import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
 import jakarta.persistence.ManyToMany;
@@ -23,7 +25,10 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 @Entity
-@Table(name = "users")
+@Table(
+    name = "users",
+    indexes = @Index(name = "idx_users_tv_updated_at", columnList = "token_version_updated_at")
+)
 @Getter
 @Setter
 @NoArgsConstructor
@@ -54,8 +59,12 @@ public class User {
     @Builder.Default
     private long tokenVersion = 0L;
 
+    @Column(name = "token_version_updated_at")
+    private Instant tokenVersionUpdatedAt;
+
     public long incrementTokenVersion() {
         this.tokenVersion++;
+        this.tokenVersionUpdatedAt = Instant.now();
         return this.tokenVersion;
     }
 

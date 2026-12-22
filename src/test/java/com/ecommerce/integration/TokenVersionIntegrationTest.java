@@ -3,6 +3,7 @@ package com.ecommerce.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Date;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.DisplayName;
@@ -22,7 +23,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.ecommerce.dto.request.LogoutRequest;
 import com.ecommerce.dto.request.SignInRequest;
 import com.ecommerce.dto.request.SignUpRequest;
+import com.ecommerce.dto.request.UserRequestDto;
+import com.ecommerce.model.TokenFamily;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.TokenFamilyRepository;
 import com.ecommerce.service.AuthService;
 import com.ecommerce.service.TokenBlacklistService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -31,7 +35,7 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
 
-@DisplayName("Auth tokenVersion Migration & DB-Redis Sync Integration Tests (TV1-TV7)")
+@DisplayName("PR 1 Strict JWT, UserId Keying, Timestamps, Monotonic TTL & Actuator Integration Tests")
 class TokenVersionIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
@@ -40,6 +44,9 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private TokenBlacklistService tokenBlacklistService;
+
+    @Autowired
+    private TokenFamilyRepository tokenFamilyRepository;
 
     @Autowired
     private AuthService authService;
@@ -76,14 +83,16 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("TV1: Immediate logoutAll + re-signIn revokes old AT (tv=0) and accepts new AT (tv=1)")
-    void tv1_immediateLogoutAllAndReSignIn_versionBasedRevocationIsDeterministic() {
+    @DisplayName("TV1: logoutAll updates userId Redis key, sets DB timestamps (tokenVersionUpdatedAt & revokedAt), and blocks old AT")
+    void tv1_immediateLogoutAllAndReSignIn_versionBasedRevocationAndTimestamps() {
         String username = "tv1_user";
         JsonNode session1 = signUpAndSignIn(username);
         String oldAt = session1.get("token").asText();
-        assertThat(jwtUtils.parseToken(oldAt).tokenVersion()).isZero();
+        var oldPayload = jwtUtils.parseToken(oldAt);
+        Integer userId = oldPayload.userId();
+        String familyId = oldPayload.familyId();
+        assertThat(oldPayload.tokenVersion()).isZero();
 
-        // Logout all -> increments DB tokenVersion to 1 and syncs Redis after commit
         ResponseEntity<JsonNode> logoutAllRes = restTemplate.postForEntity(
                 "/api/auth/logout-all",
                 new HttpEntity<>(createAuthHeaders(oldAt)),
@@ -91,7 +100,6 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
         );
         assertThat(logoutAllRes.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // Immediately sign in again (even within the same millisecond)
         ResponseEntity<JsonNode> session2Res = restTemplate.postForEntity(
                 "/api/auth/signin",
                 SignInRequest.builder().userName(username).password("Password123!").build(),
@@ -101,7 +109,6 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
         String newAt = session2Res.getBody().get("data").get("token").asText();
         assertThat(jwtUtils.parseToken(newAt).tokenVersion()).isEqualTo(1L);
 
-        // Old AT (tv=0) MUST be rejected with 401; new AT (tv=1) MUST succeed with 200
         assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
                 new HttpEntity<>(createAuthHeaders(oldAt)), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
@@ -109,64 +116,66 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
                 new HttpEntity<>(createAuthHeaders(newAt)), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
-        User persisted = userRepository.findByUserName(username).orElseThrow();
+        User persisted = userRepository.findById(userId).orElseThrow();
         assertThat(persisted.getTokenVersion()).isEqualTo(1L);
-        assertThat(authRedisTemplate.opsForValue().get("auth:min-token-version:" + username)).isEqualTo("1");
+        assertThat(persisted.getTokenVersionUpdatedAt()).isNotNull();
+
+        TokenFamily revokedFamily = tokenFamilyRepository.findById(familyId).orElseThrow();
+        assertThat(revokedFamily.isRevoked()).isTrue();
+        assertThat(revokedFamily.getRevokedAt()).isNotNull();
+
+        assertThat(authRedisTemplate.opsForValue().get("auth:min-token-version:" + userId)).isEqualTo("1");
     }
 
     @Test
-    @DisplayName("TV2: Monotonic Lua SET_MAX_WITH_TTL ignores stale versions and repairs persistent keys (PTTL == -1)")
-    void tv2_monotonicLuaScript_ignoresOlderVersionAndRepairsPersistentKey() {
-        String username = "tv2_monotonic_user";
-        String key = "auth:min-token-version:" + username;
-        authRedisTemplate.delete(key);
+    @DisplayName("TV2: Monotonic Lua scripts preserve max version/TTL and repair persistent keys (PTTL == -1)")
+    void tv2_monotonicLuaScripts_preserveMaxVersionAndNeverShortenTtl() {
+        int syntheticUserId = 990_001;
+        String userKey = "auth:min-token-version:" + syntheticUserId;
+        String familyId = "tv2-monotonic-family";
+        String familyKey = "auth:revoked-family:" + familyId;
+        authRedisTemplate.delete(userKey);
+        authRedisTemplate.delete(familyKey);
 
-        // Out-of-order writes: 5 arrives before 2
-        tokenBlacklistService.updateMinTokenVersion(username, 5L);
-        tokenBlacklistService.updateMinTokenVersion(username, 2L);
+        // User version: 5 arrives before 2; TTL must not shrink when smaller TTL arrives
+        tokenBlacklistService.updateMinTokenVersion(syntheticUserId, 5L, 960_000L);
+        tokenBlacklistService.updateMinTokenVersion(syntheticUserId, 2L, 10_000L);
 
-        assertThat(authRedisTemplate.opsForValue().get(key)).isEqualTo("5");
-        Long ttlMs = authRedisTemplate.getExpire(key, TimeUnit.MILLISECONDS);
-        assertThat(ttlMs).isNotNull().isGreaterThan(jwtDurationSeconds * 1000L);
+        assertThat(authRedisTemplate.opsForValue().get(userKey)).isEqualTo("5");
+        assertThat(authRedisTemplate.getExpire(userKey, TimeUnit.MILLISECONDS)).isGreaterThan(900_000L);
 
-        // Simulate persistent key (PTTL == -1) and ensure Lua repairs expiration even on lower incoming version
-        authRedisTemplate.persist(key);
-        assertThat(authRedisTemplate.getExpire(key, TimeUnit.MILLISECONDS)).isEqualTo(-1L);
+        // Persistent key repair (PTTL == -1)
+        authRedisTemplate.persist(userKey);
+        assertThat(authRedisTemplate.getExpire(userKey, TimeUnit.MILLISECONDS)).isEqualTo(-1L);
+        tokenBlacklistService.updateMinTokenVersion(syntheticUserId, 2L, 960_000L);
+        assertThat(authRedisTemplate.opsForValue().get(userKey)).isEqualTo("5");
+        assertThat(authRedisTemplate.getExpire(userKey, TimeUnit.MILLISECONDS)).isGreaterThan(900_000L);
 
-        tokenBlacklistService.updateMinTokenVersion(username, 2L);
-
-        assertThat(authRedisTemplate.opsForValue().get(key)).isEqualTo("5");
-        Long repairedTtlMs = authRedisTemplate.getExpire(key, TimeUnit.MILLISECONDS);
-        assertThat(repairedTtlMs).isNotNull().isGreaterThan(0L);
+        // Family revocation TTL monotonicity: shorter TTL must NEVER shorten existing TTL
+        tokenBlacklistService.revokeFamily(familyId, 960_000L);
+        tokenBlacklistService.revokeFamily(familyId, 5_000L);
+        assertThat(authRedisTemplate.getExpire(familyKey, TimeUnit.MILLISECONDS)).isGreaterThan(900_000L);
     }
 
     @Test
-    @DisplayName("TV3: DB Defense-in-Depth rejects stale AT even after Auth Redis loses min-token-version key")
-    void tv3_dbDefenseInDepth_rejectsStaleTokenWhenRedisKeyIsLost() {
+    @DisplayName("TV3: DB strong consistency rejects stale AT even after Auth Redis loses min-token-version key")
+    void tv3_dbStrongConsistency_rejectsStaleTokenWhenRedisKeyIsLost() {
         String username = "tv3_defense_user";
         JsonNode session = signUpAndSignIn(username);
         String oldAt = session.get("token").asText();
+        Integer userId = jwtUtils.parseToken(oldAt).userId();
 
-        ResponseEntity<JsonNode> logoutAllRes = restTemplate.postForEntity(
-                "/api/auth/logout-all",
-                new HttpEntity<>(createAuthHeaders(oldAt)),
-                JsonNode.class
-        );
-        assertThat(logoutAllRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(restTemplate.postForEntity("/api/auth/logout-all",
+                new HttpEntity<>(createAuthHeaders(oldAt)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
 
-        // Simulate Auth Redis losing the revocation key
-        String key = "auth:min-token-version:" + username;
+        String key = "auth:min-token-version:" + userId;
         authRedisTemplate.delete(key);
         assertThat(authRedisTemplate.hasKey(key)).isFalse();
 
-        // MySQL User.tokenVersion == 1 MUST still reject oldAt (tv=0) with 401
-        ResponseEntity<JsonNode> meRes = restTemplate.exchange(
-                "/api/users/me",
-                HttpMethod.GET,
-                new HttpEntity<>(createAuthHeaders(oldAt)),
-                JsonNode.class
-        );
-        assertThat(meRes.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(oldAt)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
     @Test
@@ -175,7 +184,8 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
         String username = "tv4_rollback_user";
         JsonNode session = signUpAndSignIn(username);
         String activeAt = session.get("token").asText();
-        String key = "auth:min-token-version:" + username;
+        Integer userId = jwtUtils.parseToken(activeAt).userId();
+        String key = "auth:min-token-version:" + userId;
         authRedisTemplate.delete(key);
 
         TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
@@ -185,11 +195,9 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
             status.setRollbackOnly();
         });
 
-        // DB rolled back -> tokenVersion stays 0 AND Redis MUST NOT have a phantom key
-        assertThat(userRepository.findByUserName(username).orElseThrow().getTokenVersion()).isZero();
+        assertThat(userRepository.findById(userId).orElseThrow().getTokenVersion()).isZero();
         assertThat(authRedisTemplate.hasKey(key)).isFalse();
 
-        // Active AT must still work (no phantom revocation)
         assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
                 new HttpEntity<>(createAuthHeaders(activeAt)), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
@@ -202,34 +210,22 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
         String username = "tv5_restore_user";
         JsonNode session = signUpAndSignIn(username);
         String preDeleteAt = session.get("token").asText();
-        Integer userId = userRepository.findByUserName(username).orElseThrow().getId();
+        Integer userId = jwtUtils.parseToken(preDeleteAt).userId();
 
-        // Soft-delete user -> increments tokenVersion to 1
-        ResponseEntity<JsonNode> deleteRes = restTemplate.exchange(
-                "/api/users/" + userId,
-                HttpMethod.DELETE,
-                new HttpEntity<>(createAuthHeaders(adminToken)),
-                JsonNode.class
-        );
-        assertThat(deleteRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(restTemplate.exchange("/api/users/" + userId, HttpMethod.DELETE,
+                new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
 
-        // Restore user -> deleted=false, tokenVersion remains 1
-        ResponseEntity<JsonNode> restoreRes = restTemplate.exchange(
-                "/api/users/" + userId + "/restore",
-                HttpMethod.PUT,
-                new HttpEntity<>(createAuthHeaders(adminToken)),
-                JsonNode.class
-        );
-        assertThat(restoreRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(restTemplate.exchange("/api/users/" + userId + "/restore", HttpMethod.PUT,
+                new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
         assertThat(userRepository.findById(userId).orElseThrow().getTokenVersion()).isEqualTo(1L);
 
-        // Pre-delete AT (tv=0) MUST remain rejected even after restore (and even if Redis key is absent)
-        authRedisTemplate.delete("auth:min-token-version:" + username);
+        authRedisTemplate.delete("auth:min-token-version:" + userId);
         assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
                 new HttpEntity<>(createAuthHeaders(preDeleteAt)), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
 
-        // Fresh login after restore receives tv=1 and works
         ResponseEntity<JsonNode> reLogin = restTemplate.postForEntity(
                 "/api/auth/signin",
                 SignInRequest.builder().userName(username).password("Password123!").build(),
@@ -243,52 +239,106 @@ class TokenVersionIntegrationTest extends BaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("TV6 & TV7: Legacy JWT without 'tv' works at v=0 then fails at v=1; Redis TTL includes clock-skew buffer")
-    void tv6AndTv7_legacyJwtBackwardCompatibilityAndBufferedRedisTtl() {
-        String username = "tv67_user";
+    @DisplayName("TV6: Strict JWT validation rejects tokens missing uid/fid/tv/jti or carrying impossible future tv with 401")
+    void tv6_strictJwtClaims_rejectsMissingMandatoryClaimsAndFutureTv() {
+        String username = "tv6_strict_user";
         JsonNode session = signUpAndSignIn(username);
+        var validPayload = jwtUtils.parseToken(session.get("token").asText());
+        Integer userId = validPayload.userId();
+        String fid = validPayload.familyId();
         String rt = session.get("refreshToken").asText();
-        String familyId = jwtUtils.parseToken(session.get("token").asText()).familyId();
 
-        // Forge a valid legacy JWT (no 'tv' claim) signed with the real secret
         long now = System.currentTimeMillis();
-        String legacyJwt = Jwts.builder()
-                .id("legacy-tv67-jti")
-                .subject(username)
-                .issuedAt(new Date(now))
-                .expiration(new Date(now + 60_000L))
-                .signWith(Keys.hmacShaKeyFor(Decoders.BASE64.decode(jwtSecret)))
-                .compact();
+        var key = Keys.hmacShaKeyFor(Decoders.BASE64.decode(jwtSecret));
+        Date iat = new Date(now);
+        Date exp = new Date(now + 60_000L);
 
-        // Works while DB tokenVersion == 0
-        assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
-                new HttpEntity<>(createAuthHeaders(legacyJwt)), JsonNode.class).getStatusCode())
+        String missingUid = Jwts.builder().id(UUID.randomUUID().toString()).subject(username)
+                .claim("fid", fid).claim("tv", 0).issuedAt(iat).expiration(exp).signWith(key).compact();
+        String missingFid = Jwts.builder().id(UUID.randomUUID().toString()).subject(username)
+                .claim("uid", userId).claim("tv", 0).issuedAt(iat).expiration(exp).signWith(key).compact();
+        String missingTv = Jwts.builder().id(UUID.randomUUID().toString()).subject(username)
+                .claim("uid", userId).claim("fid", fid).issuedAt(iat).expiration(exp).signWith(key).compact();
+        String futureTv = Jwts.builder().id(UUID.randomUUID().toString()).subject(username)
+                .claim("uid", userId).claim("fid", fid).claim("tv", 99).issuedAt(iat).expiration(exp).signWith(key).compact();
+
+        for (String badToken : new String[]{missingUid, missingFid, missingTv, futureTv}) {
+            assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
+                    new HttpEntity<>(createAuthHeaders(badToken)), JsonNode.class).getStatusCode())
+                    .isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+
+        // Single-session logout sets revokedAt and buffered TTL on Redis
+        assertThat(restTemplate.postForEntity("/api/auth/logout", new LogoutRequest(rt), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
-
-        // Logout single session -> verify auth:revoked-family TTL includes clock-skew buffer (> jwtDurationSeconds)
-        ResponseEntity<JsonNode> logoutRes = restTemplate.postForEntity(
-                "/api/auth/logout",
-                new LogoutRequest(rt),
-                JsonNode.class
-        );
-        assertThat(logoutRes.getStatusCode()).isEqualTo(HttpStatus.OK);
-        Long familyTtlMs = authRedisTemplate.getExpire("auth:revoked-family:" + familyId, TimeUnit.MILLISECONDS);
+        assertThat(tokenFamilyRepository.findById(fid).orElseThrow().getRevokedAt()).isNotNull();
+        Long familyTtlMs = authRedisTemplate.getExpire("auth:revoked-family:" + fid, TimeUnit.MILLISECONDS);
         assertThat(familyTtlMs).isNotNull()
                 .isGreaterThan(jwtDurationSeconds * 1000L)
                 .isLessThanOrEqualTo((jwtDurationSeconds + revocationTtlBufferSeconds) * 1000L);
+    }
 
-        // Logout all -> increments tokenVersion to 1 -> legacy JWT (implicit tv=0) is now rejected 401
-        assertThat(restTemplate.postForEntity("/api/auth/logout-all",
-                new HttpEntity<>(createAuthHeaders(legacyJwt)), JsonNode.class).getStatusCode())
+    @Test
+    @DisplayName("OR9: Mutable username rename does not cause Redis key collision because min-token-version is keyed by userId")
+    void or9_usernameRenameAndReuse_noRedisKeyCollisionWithUserIdKeying() {
+        String adminToken = createAdminAndGetToken("admin_or9");
+
+        // 1. User A signs up as "or9_alice"
+        JsonNode aliceSession = signUpAndSignIn("or9_alice");
+        String aliceToken = aliceSession.get("token").asText();
+        Integer aliceId = jwtUtils.parseToken(aliceToken).userId();
+
+        // 2. Rename User A from "or9_alice" -> "or9_alice_renamed"
+        UserRequestDto renameReq = UserRequestDto.builder()
+                .name("Alice Renamed")
+                .userName("or9_alice_renamed")
+                .email("or9_alice_renamed@example.com")
+                .build();
+        assertThat(restTemplate.exchange("/api/users/" + aliceId, HttpMethod.PUT,
+                new HttpEntity<>(renameReq, createAuthHeaders(adminToken)), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
+        // 3. New User B registers using the freed username "or9_alice" (tv=0)
+        JsonNode newAliceSession = signUpAndSignIn("or9_alice");
+        String newAliceToken = newAliceSession.get("token").asText();
+        Integer newAliceId = jwtUtils.parseToken(newAliceToken).userId();
+        assertThat(newAliceId).isNotEqualTo(aliceId);
+
+        // 4. Revoke User A (via admin delete) -> writes auth:min-token-version:{aliceId} ONLY
+        assertThat(restTemplate.exchange("/api/users/" + aliceId, HttpMethod.DELETE,
+                new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+
+        // 5. User B ("or9_alice", tv=0) MUST remain 100% unaffected!
+        assertThat(authRedisTemplate.hasKey("auth:min-token-version:" + aliceId)).isTrue();
+        assertThat(authRedisTemplate.hasKey("auth:min-token-version:" + newAliceId)).isFalse();
         assertThat(restTemplate.exchange("/api/users/me", HttpMethod.GET,
-                new HttpEntity<>(createAuthHeaders(legacyJwt)), JsonNode.class).getStatusCode())
+                new HttpEntity<>(createAuthHeaders(newAliceToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    @DisplayName("Actuator security: liveness/readiness probes are public while /actuator/metrics requires ROLE_ADMIN")
+    void actuatorEndpoints_ProbesPublicAndMetricsAdminOnly() {
+        assertThat(restTemplate.getForEntity("/actuator/health/liveness", JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(restTemplate.getForEntity("/actuator/health/readiness", JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+
+        // Anonymous cannot access /actuator/metrics
+        assertThat(restTemplate.getForEntity("/actuator/metrics", JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
 
-        Long versionTtlMs = authRedisTemplate.getExpire("auth:min-token-version:" + username, TimeUnit.MILLISECONDS);
-        assertThat(versionTtlMs).isNotNull()
-                .isGreaterThan(jwtDurationSeconds * 1000L)
-                .isLessThanOrEqualTo((jwtDurationSeconds + revocationTtlBufferSeconds) * 1000L);
+        // Regular USER gets 403 Forbidden
+        String userToken = createUserAndGetToken("actuator_regular_user");
+        assertThat(restTemplate.exchange("/actuator/metrics", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(userToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+
+        // ADMIN gets 200 OK
+        String adminToken = createAdminAndGetToken("actuator_admin_user");
+        assertThat(restTemplate.exchange("/actuator/metrics", HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(adminToken)), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
     }
 }

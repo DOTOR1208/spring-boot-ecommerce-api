@@ -11,6 +11,7 @@ import javax.crypto.SecretKey;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import com.ecommerce.model.Role;
 import com.ecommerce.security.CustomUserDetails;
@@ -31,35 +32,38 @@ public class JwtUtils {
     @Value("${jwt.duration}")
     private long jwtDuration;
 
-    public String generateToken(final CustomUserDetails user) {
-        return generateToken(user, null, user.getTokenVersion());
-    }
-
     public String generateToken(final CustomUserDetails user, final String familyId) {
         return generateToken(user, familyId, user.getTokenVersion());
     }
 
     public String generateToken(final CustomUserDetails user, final String familyId, final long tokenVersion) {
+        if (user == null || user.getId() == null || user.getId() <= 0) {
+            throw new IllegalArgumentException("User ID must be positive when generating a JWT");
+        }
+        if (!StringUtils.hasText(familyId)) {
+            throw new IllegalArgumentException("Family ID must not be blank when generating a JWT");
+        }
+        if (tokenVersion < 0L) {
+            throw new IllegalArgumentException("Token version must be non-negative");
+        }
+
         Map<String, Object> claims = new HashMap<>();
         long nowMillis = System.currentTimeMillis();
         Date now = new Date(nowMillis);
         Date expirationDate = new Date(nowMillis + 1000L * jwtDuration);
 
-        var builder = Jwts.builder()
+        return Jwts.builder()
                 .claims(claims)
                 .id(UUID.randomUUID().toString())
                 .subject(user.getUsername())
-                .claim("roles", user.getRoles().stream().map(Role::getName).toList())
+                .claim("uid", user.getId())
+                .claim("fid", familyId)
                 .claim("tv", tokenVersion)
+                .claim("roles", user.getRoles().stream().map(Role::getName).toList())
                 .issuedAt(now)
                 .expiration(expirationDate)
-                .signWith(getSignKey());
-
-        if (familyId != null) {
-            builder.claim("fid", familyId);
-        }
-
-        return builder.compact();
+                .signWith(getSignKey())
+                .compact();
     }
 
     private SecretKey getSignKey() {
@@ -81,21 +85,64 @@ public class JwtUtils {
 
     public JwtPayload parseToken(final String token) {
         final Claims claims = extractAllClaims(token);
-        long tokenVersion = extractTokenVersion(claims);
+
+        String jti = claims.getId();
+        if (!StringUtils.hasText(jti)) {
+            throw new MalformedJwtException("JWT missing mandatory 'jti' claim");
+        }
+
+        String subject = claims.getSubject();
+        if (!StringUtils.hasText(subject)) {
+            throw new MalformedJwtException("JWT missing mandatory 'sub' claim");
+        }
+
+        Integer userId = extractMandatoryUserId(claims);
+
+        Object rawFid = claims.get("fid");
+        if (!(rawFid instanceof String familyId) || !StringUtils.hasText(familyId)) {
+            throw new MalformedJwtException("JWT missing or invalid mandatory 'fid' claim");
+        }
+
+        long tokenVersion = extractMandatoryTokenVersion(claims);
+
+        Date issuedAt = claims.getIssuedAt();
+        if (issuedAt == null) {
+            throw new MalformedJwtException("JWT missing mandatory 'iat' claim");
+        }
+
+        Date expiration = claims.getExpiration();
+        if (expiration == null) {
+            throw new MalformedJwtException("JWT missing mandatory 'exp' claim");
+        }
 
         return new JwtPayload(
-                claims.getId(),
-                claims.getSubject(),
-                claims.get("fid", String.class),
-                claims.getIssuedAt(),
+                jti,
+                userId,
+                subject,
+                familyId,
+                issuedAt,
                 tokenVersion,
-                claims.getExpiration()
+                expiration
         );
     }
 
-    private long extractTokenVersion(final Claims claims) {
+    private Integer extractMandatoryUserId(final Claims claims) {
+        if (!claims.containsKey("uid")) {
+            throw new MalformedJwtException("JWT missing mandatory 'uid' claim");
+        }
+        Object rawUid = claims.get("uid");
+        if (rawUid instanceof Integer intVal && intVal > 0) {
+            return intVal;
+        }
+        if (rawUid instanceof Long longVal && longVal > 0L && longVal <= Integer.MAX_VALUE) {
+            return longVal.intValue();
+        }
+        throw new MalformedJwtException("JWT 'uid' claim must be a positive integer");
+    }
+
+    private long extractMandatoryTokenVersion(final Claims claims) {
         if (!claims.containsKey("tv")) {
-            return 0L;
+            throw new MalformedJwtException("JWT missing mandatory 'tv' claim");
         }
         Object rawTv = claims.get("tv");
         if (rawTv instanceof Integer intVal) {
@@ -139,12 +186,14 @@ public class JwtUtils {
     }
 
     public boolean isTokenValid(final JwtPayload payload, final UserDetails userDetails) {
-        boolean versionValid = !(userDetails instanceof CustomUserDetails custom)
-                || payload.tokenVersion() >= custom.getTokenVersion();
+        boolean identityAndVersionValid = !(userDetails instanceof CustomUserDetails custom)
+                || (payload.userId() != null
+                        && payload.userId().equals(custom.getId())
+                        && payload.tokenVersion() == custom.getTokenVersion());
         return payload.username() != null
                 && payload.username().equals(userDetails.getUsername())
                 && userDetails.isEnabled()
                 && !payload.isExpired()
-                && versionValid;
+                && identityAndVersionValid;
     }
 }

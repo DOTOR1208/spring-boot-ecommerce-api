@@ -53,7 +53,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String username = payload.username();
 
             if (this.tokenBlacklistService.isTokenRevoked(
-                    payload.jti(), payload.familyId(), username, payload.tokenVersion())) {
+                    payload.familyId(), payload.userId(), payload.tokenVersion())) {
                 return;
             }
 

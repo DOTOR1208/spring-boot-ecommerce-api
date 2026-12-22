@@ -309,9 +309,10 @@ class UserServiceImplTest {
 
             assertEquals("new_encoded_pass", sampleUser.getPassword());
             assertEquals(1L, sampleUser.getTokenVersion());
+            assertNotNull(sampleUser.getTokenVersionUpdatedAt());
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).updateMinTokenVersion("johndoe", 1L);
+            verify(tokenBlacklistService, times(1)).updateMinTokenVersion(1, 1L);
         }
 
         @Test
@@ -379,9 +380,10 @@ class UserServiceImplTest {
 
             assertTrue(sampleUser.isDeleted());
             assertEquals(1L, sampleUser.getTokenVersion());
+            assertNotNull(sampleUser.getTokenVersionUpdatedAt());
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).updateMinTokenVersion("johndoe", 1L);
+            verify(tokenBlacklistService, times(1)).updateMinTokenVersion(1, 1L);
         }
 
         @Test
@@ -457,10 +459,11 @@ class UserServiceImplTest {
             assertNotNull(result);
             assertEquals(List.of(adminRole), sampleUser.getRoles());
             assertEquals(1L, sampleUser.getTokenVersion());
+            assertNotNull(sampleUser.getTokenVersionUpdatedAt());
             verify(userRepository).findByIdForUpdate(1);
             verify(userRepository).saveAndFlush(sampleUser);
             verify(refreshTokenService).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService).updateMinTokenVersion("johndoe", 1L);
+            verify(tokenBlacklistService).updateMinTokenVersion(1, 1L);
         }
 
         @Test

@@ -5,7 +5,6 @@ import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
-import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -25,8 +24,4 @@ public interface TokenFamilyRepository extends JpaRepository<TokenFamily, String
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT tf FROM TokenFamily tf WHERE tf.user = :user AND tf.revoked = false ORDER BY tf.familyId ASC")
     List<TokenFamily> findAllActiveByUserForUpdate(@Param("user") User user);
-
-    @Modifying(flushAutomatically = true, clearAutomatically = true)
-    @Query("UPDATE TokenFamily tf SET tf.revoked = true WHERE tf.user = :user AND tf.revoked = false")
-    int revokeAllActiveByUser(@Param("user") User user);
 }

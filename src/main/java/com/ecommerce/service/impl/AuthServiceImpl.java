@@ -166,17 +166,18 @@ public class AuthServiceImpl implements AuthService {
                 .orElseThrow(() -> new UserNotFoundException(
                         String.format("User not found with username: %s", username)));
 
+        final Integer userId = user.getId();
         final long newVersion = user.incrementTokenVersion();
         this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
         TransactionUtils.afterCommit(() -> {
             try {
-                this.tokenBlacklistService.updateMinTokenVersion(username, newVersion);
+                this.tokenBlacklistService.updateMinTokenVersion(userId, newVersion);
             } catch (RuntimeException ex) {
-                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for user '{}' "
-                        + "(DB Defense-in-Depth remains active): {}", newVersion, username, ex.getMessage());
+                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for userId={} "
+                        + "(DB strong consistency remains active): {}", newVersion, userId, ex.getMessage());
             }
         });
-        log.info("Revoked all active sessions for user '{}' (tokenVersion={})", username, newVersion);
+        log.info("Revoked all active sessions for userId={} (tokenVersion={})", userId, newVersion);
     }
 }

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -117,8 +118,8 @@ class CommerceConcurrencyIntegrationTest extends BaseIntegrationTest {
                 .roles(List.of(userRole))
                 .deleted(false)
                 .build();
-        userRepository.saveAndFlush(user);
-        return jwtUtils.generateToken(new CustomUserDetails(user));
+        User savedUser = userRepository.saveAndFlush(user);
+        return jwtUtils.generateToken(new CustomUserDetails(savedUser), UUID.randomUUID().toString());
     }
 
     @Test
