@@ -1,6 +1,7 @@
 package com.ecommerce.integration;
 
 import java.util.List;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -142,9 +143,9 @@ public abstract class BaseIntegrationTest {
                 .roles(List.of(adminRole))
                 .deleted(false)
                 .build();
-        userRepository.save(admin);
+        User savedAdmin = userRepository.saveAndFlush(admin);
 
-        CustomUserDetails userDetails = new CustomUserDetails(admin);
-        return jwtUtils.generateToken(userDetails);
+        CustomUserDetails userDetails = new CustomUserDetails(savedAdmin);
+        return jwtUtils.generateToken(userDetails, UUID.randomUUID().toString());
     }
 }

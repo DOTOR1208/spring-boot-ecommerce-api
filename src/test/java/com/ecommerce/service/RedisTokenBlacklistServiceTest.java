@@ -1,16 +1,13 @@
 package com.ecommerce.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -41,80 +38,49 @@ class RedisTokenBlacklistServiceTest {
     private RedisTokenBlacklistService blacklistService;
 
     @Test
-    @DisplayName("blacklistToken - Stores JTI in Redis with remaining TTL when valid")
-    void blacklistToken_ValidJtiAndTtl_StoresInRedis() {
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-
-        blacklistService.blacklistToken("jti-123", 60_000L);
-
-        verify(valueOperations).set("auth:blacklist:jti-123", "1", Duration.ofMillis(60_000L));
-    }
-
-    @Test
-    @DisplayName("blacklistToken - Skips Redis write when TTL is zero or negative")
-    void blacklistToken_NonPositiveTtl_SkipsRedis() {
-        blacklistService.blacklistToken("jti-123", 0L);
-
-        verify(redisTemplate, never()).opsForValue();
-        verify(valueOperations, never()).set(anyString(), anyString(), any(Duration.class));
-    }
-
-    @Test
-    @DisplayName("isTokenBlacklisted - Returns true when key exists in Redis")
-    void isTokenBlacklisted_KeyExists_ReturnsTrue() {
-        when(redisTemplate.hasKey("auth:blacklist:jti-123")).thenReturn(true);
-
-        assertTrue(blacklistService.isTokenBlacklisted("jti-123"));
-    }
-
-    @Test
-    @DisplayName("isTokenBlacklisted - Returns false when key does not exist")
-    void isTokenBlacklisted_KeyMissing_ReturnsFalse() {
-        when(redisTemplate.hasKey("auth:blacklist:jti-123")).thenReturn(false);
-
-        assertFalse(blacklistService.isTokenBlacklisted("jti-123"));
-    }
-
-    @Test
-    @DisplayName("updateMinTokenVersion - Executes monotonic SET_MAX Lua script with jwtDuration + clock-skew buffer TTL")
+    @DisplayName("updateMinTokenVersion - Executes monotonic SET_MAX Lua script keyed by userId with effective TTL")
     @SuppressWarnings("unchecked")
-    void updateMinTokenVersion_ExecutesMonotonicLuaWithBufferedTtl() {
+    void updateMinTokenVersion_ExecutesMonotonicLuaKeyedByUserId() {
         ReflectionTestUtils.setField(blacklistService, "jwtDurationSeconds", 900L);
+        ReflectionTestUtils.setField(blacklistService, "maxOutstandingJwtDurationSeconds", 1800L);
         ReflectionTestUtils.setField(blacklistService, "revocationTtlBufferSeconds", 60L);
 
-        blacklistService.updateMinTokenVersion("alice", 3L);
+        blacklistService.updateMinTokenVersion(42, 3L);
 
+        // Effective window uses max(900, 1800) + 60 = 1860s = 1,860,000 ms
+        assertEquals(1_860_000L, blacklistService.getEffectiveRevocationWindowMillis());
         verify(redisTemplate).execute(
                 any(RedisScript.class),
-                eq(Collections.singletonList("auth:min-token-version:alice")),
+                eq(Collections.singletonList("auth:min-token-version:42")),
                 eq("3"),
-                eq("960000"));
+                eq("1860000"));
     }
 
     @Test
-    @DisplayName("isTokenVersionRevoked - Returns true when tokenVersion < minTokenVersion")
+    @DisplayName("isTokenVersionRevoked - Returns true when tokenVersion < minTokenVersion for userId")
     void isTokenVersionRevoked_OlderVersion_ReturnsTrue() {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get("auth:min-token-version:alice")).thenReturn("3");
+        when(valueOperations.get("auth:min-token-version:42")).thenReturn("3");
 
-        assertTrue(blacklistService.isTokenVersionRevoked("alice", 2L));
-        assertFalse(blacklistService.isTokenVersionRevoked("alice", 3L));
-        assertFalse(blacklistService.isTokenVersionRevoked("alice", 4L));
+        assertTrue(blacklistService.isTokenVersionRevoked(42, 2L));
+        assertFalse(blacklistService.isTokenVersionRevoked(42, 3L));
+        assertFalse(blacklistService.isTokenVersionRevoked(42, 4L));
     }
 
     @Test
-    @DisplayName("revokeFamily - Stores revoked family key in Redis with jwtDuration + clock-skew buffer TTL")
-    void revokeFamily_StoresKeyWithBufferedTtl() {
+    @DisplayName("revokeFamily - Executes monotonic TTL Lua script with jwtDuration + clock-skew buffer")
+    @SuppressWarnings("unchecked")
+    void revokeFamily_ExecutesMonotonicTtlLuaWithBufferedTtl() {
         ReflectionTestUtils.setField(blacklistService, "jwtDurationSeconds", 900L);
+        ReflectionTestUtils.setField(blacklistService, "maxOutstandingJwtDurationSeconds", 900L);
         ReflectionTestUtils.setField(blacklistService, "revocationTtlBufferSeconds", 60L);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         blacklistService.revokeFamily("fam-123");
 
-        verify(valueOperations).set(
-                "auth:revoked-family:fam-123",
-                "1",
-                Duration.ofMillis(960_000L));
+        verify(redisTemplate).execute(
+                any(RedisScript.class),
+                eq(Collections.singletonList("auth:revoked-family:fam-123")),
+                eq("960000"));
     }
 
     @Test
@@ -127,28 +93,27 @@ class RedisTokenBlacklistServiceTest {
     }
 
     @Test
-    @DisplayName("TV8: isTokenRevoked (1-RTT MGET) detects JTI blacklist, family revocation, and tokenVersion mismatch")
-    void isTokenRevoked_SingleMultiGet_DetectsAllThreeRevocationSignals() {
+    @DisplayName("isTokenRevoked - 1-RTT MGET checks family revocation and userId min-token-version (no JTI blacklist)")
+    void isTokenRevoked_SingleMultiGet_ChecksFamilyAndUserIdVersionOnly() {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         List<String> expectedKeys = List.of(
-                "auth:blacklist:jti-1",
                 "auth:revoked-family:fam-1",
-                "auth:min-token-version:alice"
+                "auth:min-token-version:42"
         );
 
         // 1. Clean token
-        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList(null, null, "2"));
-        assertFalse(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 2L));
+        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList(null, "2"));
+        assertFalse(blacklistService.isTokenRevoked("fam-1", 42, 2L));
 
         // 2. Older tokenVersion (tv=1 < min=2)
-        assertTrue(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 1L));
+        assertTrue(blacklistService.isTokenRevoked("fam-1", 42, 1L));
 
         // 3. Revoked family
-        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList(null, "1", null));
-        assertTrue(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 5L));
+        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList("1", null));
+        assertTrue(blacklistService.isTokenRevoked("fam-1", 42, 5L));
 
-        // 4. Blacklisted JTI
-        when(valueOperations.multiGet(expectedKeys)).thenReturn(Arrays.asList("1", null, null));
-        assertTrue(blacklistService.isTokenRevoked("jti-1", "fam-1", "alice", 5L));
+        // 4. Missing mandatory familyId/userId fails closed
+        assertTrue(blacklistService.isTokenRevoked(null, 42, 2L));
+        assertTrue(blacklistService.isTokenRevoked("fam-1", null, 2L));
     }
 }

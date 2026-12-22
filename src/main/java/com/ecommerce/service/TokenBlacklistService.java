@@ -2,17 +2,19 @@ package com.ecommerce.service;
 
 public interface TokenBlacklistService {
 
-    void blacklistToken(String jti, long ttlMillis);
+    void updateMinTokenVersion(Integer userId, long minVersion);
 
-    boolean isTokenBlacklisted(String jti);
+    void updateMinTokenVersion(Integer userId, long minVersion, long ttlMillis);
 
-    void updateMinTokenVersion(String username, long minVersion);
-
-    boolean isTokenVersionRevoked(String username, long tokenVersion);
+    boolean isTokenVersionRevoked(Integer userId, long tokenVersion);
 
     void revokeFamily(String familyId);
 
+    void revokeFamily(String familyId, long ttlMillis);
+
     boolean isFamilyRevoked(String familyId);
 
-    boolean isTokenRevoked(String jti, String familyId, String username, long tokenVersion);
+    boolean isTokenRevoked(String familyId, Integer userId, long tokenVersion);
+
+    long getEffectiveRevocationWindowMillis();
 }

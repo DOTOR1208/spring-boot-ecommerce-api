@@ -22,6 +22,7 @@ public class CustomUserDetails implements UserDetails {
 
     private static final long serialVersionUID = 1L;
 
+    private final Integer id;
     private final String userName;
     private final String password;
     private final Set<GrantedAuthority> authorities;
@@ -29,13 +30,8 @@ public class CustomUserDetails implements UserDetails {
     private final boolean deleted;
     private final long tokenVersion;
 
-    public CustomUserDetails(final String userName, final String password,
-                             final Set<GrantedAuthority> authorities,
-                             final Set<Role> roles, final boolean deleted) {
-        this(userName, password, authorities, roles, deleted, 0L);
-    }
-
     public CustomUserDetails(final User user) {
+        this.id = user.getId();
         this.userName = user.getUserName();
         this.password = user.getPassword();
         this.authorities = user.getRoles().stream()

@@ -173,10 +173,11 @@ class AuthServiceImplTest {
             authService.logoutAll("alice");
 
             assertEquals(1L, sampleUser.getTokenVersion());
+            assertNotNull(sampleUser.getTokenVersionUpdatedAt());
             verify(userRepository, times(1)).findByUserNameForUpdate("alice");
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).updateMinTokenVersion("alice", 1L);
+            verify(tokenBlacklistService, times(1)).updateMinTokenVersion(1, 1L);
         }
 
         @Test
@@ -191,7 +192,7 @@ class AuthServiceImplTest {
                     .thenThrow(new BadCredentialsException("Invalid username or password"));
 
             assertThrows(BadCredentialsException.class, () -> authService.signIn(request));
-            verify(jwtUtils, never()).generateToken(any());
+            verify(jwtUtils, never()).generateToken(any(), any(), org.mockito.ArgumentMatchers.anyLong());
         }
     }
 
