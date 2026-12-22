@@ -129,8 +129,8 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             throw new BadRequestException("User account is disabled");
         }
 
-        if (family != null && family.isRevoked()) {
-            log.debug("Rejected refresh attempt on already-revoked family '{}' for user '{}'",
+        if (family == null || family.isRevoked()) {
+            log.debug("Rejected refresh attempt on missing or already-revoked family '{}' for user '{}'",
                     familyId, lockedUser.getUserName());
             throw new BadRequestException("Refresh token reuse detected. Session revoked.");
         }
@@ -179,7 +179,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         }
 
         if (family != null) {
-            family.setRevoked(true);
+            family.markRevoked(Instant.now());
             this.tokenFamilyRepository.save(family);
         }
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
@@ -199,19 +199,24 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         if (!StringUtils.hasText(familyId)) {
             return false;
         }
-        this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).ifPresent(family -> {
-            if (!family.isRevoked()) {
-                family.setRevoked(true);
-                this.tokenFamilyRepository.save(family);
-            }
-        });
+        TokenFamily family = this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).orElse(null);
+        if (family != null && family.isRevoked()) {
+            log.debug("Family '{}' is already revoked; skipping duplicate revocation and audit log", familyId);
+            return false;
+        }
+        boolean familyNewlyRevoked = false;
+        if (family != null) {
+            family.markRevoked(Instant.now());
+            this.tokenFamilyRepository.save(family);
+            familyNewlyRevoked = true;
+        }
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
-        if (revokedCount > 0) {
+        if (familyNewlyRevoked || revokedCount > 0) {
             revokeFamilyOnRedisAfterCommit(familyId);
             log.info("Revoked {} refresh token(s) and scheduled Auth Redis sync for family '{}'", revokedCount, familyId);
             return true;
         }
-        log.debug("No active refresh tokens found for family '{}'; skipping duplicate revocation and audit log", familyId);
+        log.debug("No active family or refresh tokens found for family '{}'; skipping duplicate revocation and audit log", familyId);
         return false;
     }
 
@@ -231,8 +236,9 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     public void revokeAllUserRefreshTokens(final User user) {
         List<TokenFamily> activeFamilies = this.tokenFamilyRepository.findAllActiveByUserForUpdate(user);
         if (!activeFamilies.isEmpty()) {
+            Instant revokedAt = Instant.now();
             for (TokenFamily family : activeFamilies) {
-                family.setRevoked(true);
+                family.markRevoked(revokedAt);
             }
             this.tokenFamilyRepository.saveAllAndFlush(activeFamilies);
         }
