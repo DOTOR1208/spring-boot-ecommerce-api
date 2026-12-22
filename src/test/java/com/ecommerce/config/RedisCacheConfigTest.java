@@ -1,16 +1,20 @@
 package com.ecommerce.config;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+
+import java.time.Duration;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.interceptor.CacheErrorHandler;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
-@DisplayName("RedisCacheConfig Fail-Open CacheErrorHandler Unit Tests")
+@DisplayName("RedisCacheConfig Unit Tests")
 class RedisCacheConfigTest {
 
     private final RedisCacheConfig config = new RedisCacheConfig();
@@ -29,5 +33,12 @@ class RedisCacheConfigTest {
         assertDoesNotThrow(() -> handler.handleCachePutError(redisDown, cache, 1, "value"));
         assertDoesNotThrow(() -> handler.handleCacheEvictError(redisDown, cache, 1));
         assertDoesNotThrow(() -> handler.handleCacheClearError(redisDown, cache));
+    }
+
+    @Test
+    @DisplayName("authRedisConnectionFactory should configure tight 1500ms command timeout instead of 60s default")
+    void authRedisConnectionFactory_ConfiguresExplicitCommandTimeout() {
+        LettuceConnectionFactory factory = config.authRedisConnectionFactory("localhost", 6379, 1500L);
+        assertEquals(Duration.ofMillis(1500L), factory.getClientConfiguration().getCommandTimeout());
     }
 }
