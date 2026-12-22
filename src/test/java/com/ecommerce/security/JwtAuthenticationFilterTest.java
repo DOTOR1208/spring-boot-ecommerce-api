@@ -22,6 +22,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -83,11 +84,9 @@ class JwtAuthenticationFilterTest {
         MockFilterChain filterChain = new MockFilterChain();
 
         long now = System.currentTimeMillis();
-        JwtPayload payload = new JwtPayload("jti-valid", "johndoe", "fam-1", new Date(now), now, new Date(now + 60_000L));
+        JwtPayload payload = new JwtPayload("jti-valid", "johndoe", "fam-1", new Date(now), 0L, new Date(now + 60_000L));
         when(jwtUtils.parseToken("valid.jwt.token")).thenReturn(payload);
-        when(tokenBlacklistService.isTokenBlacklisted("jti-valid")).thenReturn(false);
-        when(tokenBlacklistService.isFamilyRevoked("fam-1")).thenReturn(false);
-        when(tokenBlacklistService.isIssuedBeforeRevocation("johndoe", now)).thenReturn(false);
+        when(tokenBlacklistService.isTokenRevoked("jti-valid", "fam-1", "johndoe", 0L)).thenReturn(false);
         when(userDetailsService.loadUserByUsername("johndoe")).thenReturn(userDetails);
         when(jwtUtils.isTokenValid(payload, userDetails)).thenReturn(true);
 
@@ -96,6 +95,7 @@ class JwtAuthenticationFilterTest {
         assertNotNull(SecurityContextHolder.getContext().getAuthentication());
         assertEquals("johndoe", SecurityContextHolder.getContext().getAuthentication().getName());
         verify(jwtUtils, times(1)).parseToken("valid.jwt.token");
+        verify(tokenBlacklistService, times(1)).isTokenRevoked("jti-valid", "fam-1", "johndoe", 0L);
     }
 
     @Test
@@ -142,17 +142,17 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
-    @DisplayName("doFilter - When token JTI is blacklisted, rejects authentication and continues chain")
-    void doFilter_BlacklistedToken_DoesNotSetSecurityContext() throws ServletException, IOException {
+    @DisplayName("doFilter - When token is revoked in Auth Redis (blacklist/family/version), rejects authentication")
+    void doFilter_RevokedToken_DoesNotSetSecurityContext() throws ServletException, IOException {
         MockHttpServletRequest request = new MockHttpServletRequest();
-        request.addHeader("Authorization", "Bearer blacklisted.jwt.token");
+        request.addHeader("Authorization", "Bearer revoked.jwt.token");
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
         long now = System.currentTimeMillis();
-        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", "fam-1", new Date(now), now, new Date(now + 60_000L));
-        when(jwtUtils.parseToken("blacklisted.jwt.token")).thenReturn(payload);
-        when(tokenBlacklistService.isTokenBlacklisted("jti-revoked")).thenReturn(true);
+        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", "fam-1", new Date(now), 0L, new Date(now + 60_000L));
+        when(jwtUtils.parseToken("revoked.jwt.token")).thenReturn(payload);
+        when(tokenBlacklistService.isTokenRevoked("jti-revoked", "fam-1", "johndoe", 0L)).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
 
@@ -161,19 +161,18 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
-    @DisplayName("doFilter - When token was issued before password/session revocation, rejects authentication")
-    void doFilter_IssuedBeforeRevocation_DoesNotSetSecurityContext() throws ServletException, IOException {
+    @DisplayName("TV8: doFilter - When Auth Redis throws DataAccessException, fails closed (unauthenticated)")
+    void doFilter_AuthRedisUnavailable_FailsClosed() throws ServletException, IOException {
         MockHttpServletRequest request = new MockHttpServletRequest();
-        request.addHeader("Authorization", "Bearer revoked.session.token");
+        request.addHeader("Authorization", "Bearer valid.jwt.token");
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
         long now = System.currentTimeMillis();
-        JwtPayload payload = new JwtPayload("jti-old", "johndoe", "fam-1", new Date(now), now, new Date(now + 60_000L));
-        when(jwtUtils.parseToken("revoked.session.token")).thenReturn(payload);
-        when(tokenBlacklistService.isTokenBlacklisted("jti-old")).thenReturn(false);
-        when(tokenBlacklistService.isFamilyRevoked("fam-1")).thenReturn(false);
-        when(tokenBlacklistService.isIssuedBeforeRevocation("johndoe", now)).thenReturn(true);
+        JwtPayload payload = new JwtPayload("jti-valid", "johndoe", "fam-1", new Date(now), 1L, new Date(now + 60_000L));
+        when(jwtUtils.parseToken("valid.jwt.token")).thenReturn(payload);
+        when(tokenBlacklistService.isTokenRevoked("jti-valid", "fam-1", "johndoe", 1L))
+                .thenThrow(new DataAccessResourceFailureException("Auth Redis connection refused"));
 
         filter.doFilter(request, response, filterChain);
 
@@ -182,27 +181,7 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
-    @DisplayName("doFilter - When token belongs to a revoked family, rejects authentication")
-    void doFilter_RevokedFamily_DoesNotSetSecurityContext() throws ServletException, IOException {
-        MockHttpServletRequest request = new MockHttpServletRequest();
-        request.addHeader("Authorization", "Bearer revoked.family.token");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        MockFilterChain filterChain = mock(MockFilterChain.class);
-
-        long now = System.currentTimeMillis();
-        JwtPayload payload = new JwtPayload("jti-fam", "johndoe", "fam-revoked", new Date(now), now, new Date(now + 60_000L));
-        when(jwtUtils.parseToken("revoked.family.token")).thenReturn(payload);
-        when(tokenBlacklistService.isTokenBlacklisted("jti-fam")).thenReturn(false);
-        when(tokenBlacklistService.isFamilyRevoked("fam-revoked")).thenReturn(true);
-
-        filter.doFilter(request, response, filterChain);
-
-        assertNull(SecurityContextHolder.getContext().getAuthentication());
-        verify(filterChain, times(1)).doFilter(request, response);
-    }
-
-    @Test
-    @DisplayName("doFilter - When downstream filter throws on blacklisted token, calls doFilter only once and propagates")
+    @DisplayName("doFilter - When downstream filter throws on revoked token, calls doFilter only once and propagates")
     void doFilter_BlacklistedTokenAndDownstreamThrows_CallsDoFilterOnceAndPropagates() throws ServletException, IOException {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("Authorization", "Bearer blacklisted.jwt.token");
@@ -210,9 +189,9 @@ class JwtAuthenticationFilterTest {
         MockFilterChain filterChain = mock(MockFilterChain.class);
 
         long now = System.currentTimeMillis();
-        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", "fam-1", new Date(now), now, new Date(now + 60_000L));
+        JwtPayload payload = new JwtPayload("jti-revoked", "johndoe", "fam-1", new Date(now), 0L, new Date(now + 60_000L));
         when(jwtUtils.parseToken("blacklisted.jwt.token")).thenReturn(payload);
-        when(tokenBlacklistService.isTokenBlacklisted("jti-revoked")).thenReturn(true);
+        when(tokenBlacklistService.isTokenRevoked("jti-revoked", "fam-1", "johndoe", 0L)).thenReturn(true);
         doThrow(new ServletException("Downstream error")).when(filterChain).doFilter(request, response);
 
         assertThrows(ServletException.class, () -> filter.doFilter(request, response, filterChain));

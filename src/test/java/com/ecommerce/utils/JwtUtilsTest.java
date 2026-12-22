@@ -21,6 +21,10 @@ import com.ecommerce.security.CustomUserDetails;
 
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.MalformedJwtException;
+import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.security.Keys;
 
 class JwtUtilsTest {
 
@@ -176,5 +180,53 @@ class JwtUtilsTest {
         UserDetails disabledUserDetails = new CustomUserDetails(deletedUser);
 
         assertFalse(jwtUtils.validateToken(token, disabledUserDetails));
+    }
+
+    @Test
+    @DisplayName("TV6: parseToken - Legacy JWT without 'tv' claim defaults to version 0 (valid at v=0, rejected at v=1)")
+    void parseToken_LegacyTokenWithoutTvClaim_DefaultsToZero() {
+        long now = System.currentTimeMillis();
+        String legacyToken = Jwts.builder()
+                .id("legacy-jti")
+                .subject("johndoe")
+                .issuedAt(new Date(now))
+                .expiration(new Date(now + 60_000L))
+                .signWith(Keys.hmacShaKeyFor(Decoders.BASE64.decode(TEST_SECRET)))
+                .compact();
+
+        var payload = jwtUtils.parseToken(legacyToken);
+        assertEquals(0L, payload.tokenVersion());
+        assertTrue(jwtUtils.isTokenValid(payload, userDetails));
+
+        User bumpedUser = User.builder()
+                .id(1)
+                .userName("johndoe")
+                .password("encoded_pass")
+                .roles(List.of())
+                .deleted(false)
+                .tokenVersion(1L)
+                .build();
+        assertFalse(jwtUtils.isTokenValid(payload, new CustomUserDetails(bumpedUser)));
+    }
+
+    @Test
+    @DisplayName("TV6: parseToken - Rejects malformed 'tv' claims (string, negative, float)")
+    void parseToken_MalformedTvClaim_ThrowsMalformedJwtException() {
+        long now = System.currentTimeMillis();
+        var key = Keys.hmacShaKeyFor(Decoders.BASE64.decode(TEST_SECRET));
+
+        String stringTv = Jwts.builder()
+                .id("bad-1").subject("johndoe").claim("tv", "not-a-number")
+                .issuedAt(new Date(now)).expiration(new Date(now + 60_000L)).signWith(key).compact();
+        String negativeTv = Jwts.builder()
+                .id("bad-2").subject("johndoe").claim("tv", -1)
+                .issuedAt(new Date(now)).expiration(new Date(now + 60_000L)).signWith(key).compact();
+        String floatTv = Jwts.builder()
+                .id("bad-3").subject("johndoe").claim("tv", 1.5)
+                .issuedAt(new Date(now)).expiration(new Date(now + 60_000L)).signWith(key).compact();
+
+        assertThrows(MalformedJwtException.class, () -> jwtUtils.parseToken(stringTv));
+        assertThrows(MalformedJwtException.class, () -> jwtUtils.parseToken(negativeTv));
+        assertThrows(MalformedJwtException.class, () -> jwtUtils.parseToken(floatTv));
     }
 }

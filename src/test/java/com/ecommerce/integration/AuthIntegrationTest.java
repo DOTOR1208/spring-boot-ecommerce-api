@@ -519,8 +519,8 @@ class AuthIntegrationTest extends BaseIntegrationTest {
                 new RefreshTokenRequest(rtB), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
 
-        assertThat(authRedisTemplate.hasKey("auth:revoked-before:linus_logout_all")).isTrue();
-        assertThat(cacheRedisTemplate.hasKey("auth:revoked-before:linus_logout_all")).isFalse();
+        assertThat(authRedisTemplate.hasKey("auth:min-token-version:linus_logout_all")).isTrue();
+        assertThat(cacheRedisTemplate.hasKey("auth:min-token-version:linus_logout_all")).isFalse();
     }
 
     @Test
