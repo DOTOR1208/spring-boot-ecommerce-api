@@ -52,7 +52,7 @@ class RefreshTokenServiceImplTest {
     private UserRepository userRepository;
 
     @Mock
-    private TokenBlacklistService tokenBlacklistService;
+    private AuthRevocationOutboxService authRevocationOutboxService;
 
     @InjectMocks
     private RefreshTokenServiceImpl refreshTokenService;
@@ -194,7 +194,8 @@ class RefreshTokenServiceImplTest {
         assertNotNull(activeFamily.getRevokedAt());
         verify(tokenFamilyRepository).save(activeFamily);
         verify(refreshTokenRepository).revokeAllByFamilyId("fam-compromised");
-        verify(tokenBlacklistService).revokeFamily("fam-compromised");
+        verify(authRevocationOutboxService).enqueueFamilyRevocation(
+                org.mockito.ArgumentMatchers.eq("fam-compromised"), any(Instant.class));
     }
 
     @Test
@@ -208,7 +209,7 @@ class RefreshTokenServiceImplTest {
 
         assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
         verify(refreshTokenRepository, never()).consumeActiveToken(any(), any());
-        verify(tokenBlacklistService, never()).revokeFamily(any());
+        verify(authRevocationOutboxService, never()).enqueueFamilyRevocation(any(), any());
     }
 
     @Test
@@ -228,7 +229,7 @@ class RefreshTokenServiceImplTest {
 
         verify(tokenFamilyRepository, never()).save(any());
         verify(refreshTokenRepository, never()).revokeAllByFamilyId(any());
-        verify(tokenBlacklistService, never()).revokeFamily(any());
+        verify(authRevocationOutboxService, never()).enqueueFamilyRevocation(any(), any());
     }
 
     @Test
@@ -277,7 +278,7 @@ class RefreshTokenServiceImplTest {
 
         assertThrows(BadRequestException.class, () -> refreshTokenService.verifyAndRotate("raw-token-value"));
         verify(refreshTokenRepository, never()).consumeActiveToken(any(), any());
-        verify(tokenBlacklistService, never()).revokeFamily(any());
+        verify(authRevocationOutboxService, never()).enqueueFamilyRevocation(any(), any());
     }
 
     @Test
@@ -316,11 +317,12 @@ class RefreshTokenServiceImplTest {
         assertTrue(activeFamily.isRevoked());
         verify(tokenFamilyRepository).save(activeFamily);
         verify(refreshTokenRepository).revokeAllByFamilyId("fam-logout");
-        verify(tokenBlacklistService).revokeFamily("fam-logout");
+        verify(authRevocationOutboxService).enqueueFamilyRevocation(
+                org.mockito.ArgumentMatchers.eq("fam-logout"), any(Instant.class));
     }
 
     @Test
-    @DisplayName("revokeSessionByRefreshToken - Is idempotent and skips Redis/audit when TokenFamily already revoked")
+    @DisplayName("revokeSessionByRefreshToken - Is idempotent and skips Outbox/audit when TokenFamily already revoked")
     void revokeSessionByRefreshToken_AlreadyRevoked_DoesNotReRevoke() {
         TokenLookupProjection meta = new TokenLookupProjection(1, "fam-logout", Instant.now().plusSeconds(3600));
         TokenFamily revokedFamily = TokenFamily.builder()
@@ -337,6 +339,6 @@ class RefreshTokenServiceImplTest {
 
         verify(tokenFamilyRepository, never()).save(any());
         verify(refreshTokenRepository, never()).revokeAllByFamilyId(any());
-        verify(tokenBlacklistService, never()).revokeFamily(any());
+        verify(authRevocationOutboxService, never()).enqueueFamilyRevocation(any(), any());
     }
 }

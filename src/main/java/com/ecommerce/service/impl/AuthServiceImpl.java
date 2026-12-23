@@ -1,5 +1,6 @@
 package com.ecommerce.service.impl;
 
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 
@@ -29,14 +30,13 @@ import com.ecommerce.model.User;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
+import com.ecommerce.service.AuthRevocationOutboxService;
 import com.ecommerce.service.AuthService;
 import com.ecommerce.service.RefreshTokenService;
 import com.ecommerce.service.RefreshTokenService.IssuedRefreshToken;
 import com.ecommerce.service.RefreshTokenService.RotatedSession;
-import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.utils.DatabaseConstraintUtils;
 import com.ecommerce.utils.JwtUtils;
-import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,7 +52,7 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final UserMapper userMapper;
-    private final TokenBlacklistService tokenBlacklistService;
+    private final AuthRevocationOutboxService authRevocationOutboxService;
     private final RefreshTokenService refreshTokenService;
 
     @Override
@@ -168,16 +168,10 @@ public class AuthServiceImpl implements AuthService {
 
         final Integer userId = user.getId();
         final long newVersion = user.incrementTokenVersion();
+        final Instant updatedAt = user.getTokenVersionUpdatedAt();
         this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        TransactionUtils.afterCommit(() -> {
-            try {
-                this.tokenBlacklistService.updateMinTokenVersion(userId, newVersion);
-            } catch (RuntimeException ex) {
-                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for userId={} "
-                        + "(DB strong consistency remains active): {}", newVersion, userId, ex.getMessage());
-            }
-        });
-        log.info("Revoked all active sessions for userId={} (tokenVersion={})", userId, newVersion);
+        this.authRevocationOutboxService.enqueueUserMinTokenVersion(userId, newVersion, updatedAt);
+        log.info("Revoked all active sessions and enqueued outbox event for userId={} (tokenVersion={})", userId, newVersion);
     }
 }

@@ -65,7 +65,7 @@ class UserServiceImplTest {
     private RefreshTokenService refreshTokenService;
 
     @Mock
-    private TokenBlacklistService tokenBlacklistService;
+    private AuthRevocationOutboxService authRevocationOutboxService;
 
     @InjectMocks
     private UserServiceImpl userService;
@@ -312,7 +312,8 @@ class UserServiceImplTest {
             assertNotNull(sampleUser.getTokenVersionUpdatedAt());
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).updateMinTokenVersion(1, 1L);
+            verify(authRevocationOutboxService, times(1)).enqueueUserMinTokenVersion(
+                    eq(1), eq(1L), eq(sampleUser.getTokenVersionUpdatedAt()));
         }
 
         @Test
@@ -383,7 +384,8 @@ class UserServiceImplTest {
             assertNotNull(sampleUser.getTokenVersionUpdatedAt());
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).updateMinTokenVersion(1, 1L);
+            verify(authRevocationOutboxService, times(1)).enqueueUserMinTokenVersion(
+                    eq(1), eq(1L), eq(sampleUser.getTokenVersionUpdatedAt()));
         }
 
         @Test
@@ -463,7 +465,8 @@ class UserServiceImplTest {
             verify(userRepository).findByIdForUpdate(1);
             verify(userRepository).saveAndFlush(sampleUser);
             verify(refreshTokenService).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService).updateMinTokenVersion(1, 1L);
+            verify(authRevocationOutboxService).enqueueUserMinTokenVersion(
+                    eq(1), eq(1L), eq(sampleUser.getTokenVersionUpdatedAt()));
         }
 
         @Test
@@ -485,7 +488,8 @@ class UserServiceImplTest {
             assertNotNull(result);
             verify(userRepository, never()).saveAndFlush(any());
             verify(refreshTokenService, never()).revokeAllUserRefreshTokens(any());
-            verify(tokenBlacklistService, never()).updateMinTokenVersion(any(), org.mockito.ArgumentMatchers.anyLong());
+            verify(authRevocationOutboxService, never()).enqueueUserMinTokenVersion(
+                    any(), org.mockito.ArgumentMatchers.anyLong(), any());
         }
 
         @Test
