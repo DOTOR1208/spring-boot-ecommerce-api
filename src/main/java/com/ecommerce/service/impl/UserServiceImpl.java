@@ -1,5 +1,6 @@
 package com.ecommerce.service.impl;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,11 +29,10 @@ import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
+import com.ecommerce.service.AuthRevocationOutboxService;
 import com.ecommerce.service.RefreshTokenService;
-import com.ecommerce.service.TokenBlacklistService;
 import com.ecommerce.service.UserService;
 import com.ecommerce.utils.DatabaseConstraintUtils;
-import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -47,7 +47,7 @@ public class UserServiceImpl implements UserService {
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final RefreshTokenService refreshTokenService;
-    private final TokenBlacklistService tokenBlacklistService;
+    private final AuthRevocationOutboxService authRevocationOutboxService;
 
     @Override
     @Transactional(readOnly = true)
@@ -130,9 +130,10 @@ public class UserServiceImpl implements UserService {
         user.setPassword(this.passwordEncoder.encode(request.getNewPassword()));
         final Integer targetUserId = user.getId();
         final long newVersion = user.incrementTokenVersion();
+        final Instant updatedAt = user.getTokenVersionUpdatedAt();
         this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        syncMinTokenVersionAfterCommit(targetUserId, newVersion);
+        this.authRevocationOutboxService.enqueueUserMinTokenVersion(targetUserId, newVersion, updatedAt);
         log.info("Password changed and all active sessions revoked for userId={} (tokenVersion={})", targetUserId, newVersion);
     }
 
@@ -189,9 +190,10 @@ public class UserServiceImpl implements UserService {
         user.setDeleted(true);
         final Integer targetUserId = user.getId();
         final long newVersion = user.incrementTokenVersion();
+        final Instant updatedAt = user.getTokenVersionUpdatedAt();
         this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(user);
-        syncMinTokenVersionAfterCommit(targetUserId, newVersion);
+        this.authRevocationOutboxService.enqueueUserMinTokenVersion(targetUserId, newVersion, updatedAt);
         log.info("User with ID: {} successfully marked as deleted and sessions revoked (tokenVersion={})", id, newVersion);
     }
 
@@ -262,24 +264,14 @@ public class UserServiceImpl implements UserService {
         user.setRoles(new ArrayList<>(resolvedRoles));
         final Integer targetUserId = user.getId();
         final long newVersion = user.incrementTokenVersion();
+        final Instant updatedAt = user.getTokenVersionUpdatedAt();
         User updatedUser = this.userRepository.saveAndFlush(user);
         this.refreshTokenService.revokeAllUserRefreshTokens(updatedUser);
-        syncMinTokenVersionAfterCommit(targetUserId, newVersion);
+        this.authRevocationOutboxService.enqueueUserMinTokenVersion(targetUserId, newVersion, updatedAt);
         log.info("Updated roles to {} and revoked active sessions for user ID: {} (tokenVersion={})",
                 targetRoleNames, id, newVersion);
 
         return this.userMapper.toDTO(updatedUser);
-    }
-
-    private void syncMinTokenVersionAfterCommit(final Integer userId, final long newVersion) {
-        TransactionUtils.afterCommit(() -> {
-            try {
-                this.tokenBlacklistService.updateMinTokenVersion(userId, newVersion);
-            } catch (RuntimeException ex) {
-                log.error("Failed to sync minTokenVersion={} to Auth Redis after DB commit for userId={} "
-                        + "(DB strong consistency remains active): {}", newVersion, userId, ex.getMessage());
-            }
-        });
     }
 
     @Override

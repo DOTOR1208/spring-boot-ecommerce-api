@@ -28,9 +28,8 @@ import com.ecommerce.repository.RefreshTokenRepository;
 import com.ecommerce.repository.RefreshTokenRepository.TokenLookupProjection;
 import com.ecommerce.repository.TokenFamilyRepository;
 import com.ecommerce.repository.UserRepository;
+import com.ecommerce.service.AuthRevocationOutboxService;
 import com.ecommerce.service.RefreshTokenService;
-import com.ecommerce.service.TokenBlacklistService;
-import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -46,7 +45,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final TokenFamilyRepository tokenFamilyRepository;
     private final UserRepository userRepository;
-    private final TokenBlacklistService tokenBlacklistService;
+    private final AuthRevocationOutboxService authRevocationOutboxService;
 
     @Value("${jwt.refresh-duration:604800}")
     private long refreshDurationSeconds;
@@ -178,14 +177,16 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             return;
         }
 
+        Instant revokedAt = Instant.now();
         if (family != null) {
-            family.markRevoked(Instant.now());
+            family.markRevoked(revokedAt);
             this.tokenFamilyRepository.save(family);
         }
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
         if (family != null || revokedCount > 0) {
-            revokeFamilyOnRedisAfterCommit(familyId);
-            log.info("Revoked session family '{}' ({} active refresh token(s)) and scheduled Auth Redis sync", familyId, revokedCount);
+            this.authRevocationOutboxService.enqueueFamilyRevocation(familyId, revokedAt);
+            log.info("Revoked session family '{}' ({} active refresh token(s)) and enqueued Auth revocation outbox event",
+                    familyId, revokedCount);
         }
     }
 
@@ -204,31 +205,22 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             log.debug("Family '{}' is already revoked; skipping duplicate revocation and audit log", familyId);
             return false;
         }
+        Instant revokedAt = Instant.now();
         boolean familyNewlyRevoked = false;
         if (family != null) {
-            family.markRevoked(Instant.now());
+            family.markRevoked(revokedAt);
             this.tokenFamilyRepository.save(family);
             familyNewlyRevoked = true;
         }
         int revokedCount = this.refreshTokenRepository.revokeAllByFamilyId(familyId);
         if (familyNewlyRevoked || revokedCount > 0) {
-            revokeFamilyOnRedisAfterCommit(familyId);
-            log.info("Revoked {} refresh token(s) and scheduled Auth Redis sync for family '{}'", revokedCount, familyId);
+            this.authRevocationOutboxService.enqueueFamilyRevocation(familyId, revokedAt);
+            log.info("Revoked {} refresh token(s) and enqueued Auth revocation outbox event for family '{}'",
+                    revokedCount, familyId);
             return true;
         }
         log.debug("No active family or refresh tokens found for family '{}'; skipping duplicate revocation and audit log", familyId);
         return false;
-    }
-
-    private void revokeFamilyOnRedisAfterCommit(final String familyId) {
-        TransactionUtils.afterCommit(() -> {
-            try {
-                this.tokenBlacklistService.revokeFamily(familyId);
-            } catch (RuntimeException ex) {
-                log.error("Failed to sync revoked family '{}' to Auth Redis after DB commit: {}",
-                        familyId, ex.getMessage());
-            }
-        });
     }
 
     @Override

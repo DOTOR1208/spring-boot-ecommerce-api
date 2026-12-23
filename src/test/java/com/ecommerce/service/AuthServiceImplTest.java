@@ -71,7 +71,7 @@ class AuthServiceImplTest {
     private UserMapper userMapper;
 
     @Mock
-    private TokenBlacklistService tokenBlacklistService;
+    private AuthRevocationOutboxService authRevocationOutboxService;
 
     @Mock
     private RefreshTokenService refreshTokenService;
@@ -177,7 +177,10 @@ class AuthServiceImplTest {
             verify(userRepository, times(1)).findByUserNameForUpdate("alice");
             verify(userRepository, times(1)).saveAndFlush(sampleUser);
             verify(refreshTokenService, times(1)).revokeAllUserRefreshTokens(sampleUser);
-            verify(tokenBlacklistService, times(1)).updateMinTokenVersion(1, 1L);
+            verify(authRevocationOutboxService, times(1)).enqueueUserMinTokenVersion(
+                    org.mockito.ArgumentMatchers.eq(1),
+                    org.mockito.ArgumentMatchers.eq(1L),
+                    org.mockito.ArgumentMatchers.eq(sampleUser.getTokenVersionUpdatedAt()));
         }
 
         @Test
