@@ -31,6 +31,7 @@ public class AuthRevocationMetrics {
     private final Counter expiredCounter;
     private final Counter staleClaimCounter;
     private final Counter recoveryFailureCounter;
+    private final Counter driftDetectedCounter;
 
     public AuthRevocationMetrics(final MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
@@ -81,6 +82,10 @@ public class AuthRevocationMetrics {
 
         this.recoveryFailureCounter = Counter.builder("auth.projection.recovery.failure.total")
                 .description("Total Auth Redis projection recovery failures or aborted attempts")
+                .register(meterRegistry);
+
+        this.driftDetectedCounter = Counter.builder("auth.projection.drift.detected.total")
+                .description("Total unknown-scope Auth Redis projection drift events detected by audit")
                 .register(meterRegistry);
     }
 
@@ -151,5 +156,9 @@ public class AuthRevocationMetrics {
 
     public void recordRecoveryFailure() {
         this.recoveryFailureCounter.increment();
+    }
+
+    public void recordDriftDetected() {
+        this.driftDetectedCounter.increment();
     }
 }
