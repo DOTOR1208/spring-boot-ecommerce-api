@@ -18,6 +18,13 @@ public interface AuthProjectionRecoveryService {
     AuthProjectionStateStatus runRecovery();
 
     /**
+     * Requeues unexpired DEAD outbox events and executes a synchronous recovery cycle (Admin reconcile).
+     *
+     * @return resulting projection state after reconciliation
+     */
+    AuthProjectionStateStatus reconcileDeadAndRecover();
+
+    /**
      * Ensures the singleton auth_projection_state row (id=1) exists in MySQL.
      */
     void ensureSingletonExists();

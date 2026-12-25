@@ -219,6 +219,22 @@ public class AuthProjectionRecoveryServiceImpl implements AuthProjectionRecovery
         }
     }
 
+    @Override
+    public AuthProjectionStateStatus reconcileDeadAndRecover() {
+        ensureSingletonExists();
+        Integer requeued = this.requiresNewTx.execute(status -> {
+            Instant dbNow = findDbNow();
+            return this.outboxRepository.requeueUnexpiredDeadEvents(
+                    AuthRevocationOutboxStatus.DEAD,
+                    AuthRevocationOutboxStatus.PENDING,
+                    dbNow
+            );
+        });
+        log.info("Admin reconcile requeued {} unexpired DEAD outbox event(s) to PENDING; starting recovery",
+                requeued != null ? requeued : 0);
+        return runRecovery();
+    }
+
     private AuthProjectionStateStatus executeRecoveryInternal(
             final Runnable afterSnapshotBeforeBarrier,
             final Runnable afterBarrierBeforePublish) {
