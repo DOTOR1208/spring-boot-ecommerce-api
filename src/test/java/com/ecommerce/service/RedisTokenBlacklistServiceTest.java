@@ -137,7 +137,7 @@ class RedisTokenBlacklistServiceTest {
     }
 
     @Test
-    @DisplayName("Fenced projection Lua methods - Execute START and PUBLISH scripts with expected keys/args")
+    @DisplayName("Fenced projection Lua methods - Execute START, PUBLISH, and TRANSITION scripts with expected keys/args")
     @SuppressWarnings("unchecked")
     void projectionLuaScripts_ExecuteWithExpectedKeysAndArgs() {
         List<String> metaKeys = List.of(
@@ -150,5 +150,10 @@ class RedisTokenBlacklistServiceTest {
 
         when(redisTemplate.execute(any(RedisScript.class), eq(metaKeys), eq("2"), eq("READY"))).thenReturn(1L);
         assertTrue(blacklistService.publishProjectionState(2L, AuthProjectionStateStatus.READY));
+
+        when(redisTemplate.execute(any(RedisScript.class), eq(metaKeys), eq("2"), eq("READY"), eq("DEGRADED")))
+                .thenReturn(0L);
+        assertFalse(blacklistService.transitionProjectionState(
+                2L, AuthProjectionStateStatus.READY, AuthProjectionStateStatus.DEGRADED));
     }
 }
