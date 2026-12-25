@@ -70,6 +70,7 @@ public abstract class BaseIntegrationTest {
         registry.add("spring.data.redis.port", () -> REDIS_CACHE_CONTAINER.getMappedPort(6379));
         registry.add("app.redis.auth.host", REDIS_AUTH_CONTAINER::getHost);
         registry.add("app.redis.auth.port", () -> REDIS_AUTH_CONTAINER.getMappedPort(6379));
+        registry.add("app.auth.projection.startup-recovery.enabled", () -> "true");
     }
 
     @Autowired
