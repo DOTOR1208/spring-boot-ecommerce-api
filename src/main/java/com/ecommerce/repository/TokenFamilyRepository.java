@@ -1,8 +1,10 @@
 package com.ecommerce.repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -24,4 +26,16 @@ public interface TokenFamilyRepository extends JpaRepository<TokenFamily, String
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT tf FROM TokenFamily tf WHERE tf.user = :user AND tf.revoked = false ORDER BY tf.familyId ASC")
     List<TokenFamily> findAllActiveByUserForUpdate(@Param("user") User user);
+
+    boolean existsByFamilyIdAndRevokedTrue(String familyId);
+
+    @Query("SELECT tf FROM TokenFamily tf "
+            + "WHERE tf.revoked = true "
+            + "  AND (tf.revokedAt IS NULL OR tf.revokedAt >= :cutoff) "
+            + "  AND (:afterFamilyId IS NULL OR tf.familyId > :afterFamilyId) "
+            + "ORDER BY tf.familyId ASC")
+    List<TokenFamily> findRevokedForProjectionBatch(
+            @Param("cutoff") Instant cutoff,
+            @Param("afterFamilyId") String afterFamilyId,
+            Pageable pageable);
 }

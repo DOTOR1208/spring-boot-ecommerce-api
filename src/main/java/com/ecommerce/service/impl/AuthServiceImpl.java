@@ -27,6 +27,7 @@ import com.ecommerce.mapper.UserMapper;
 import com.ecommerce.model.Cart;
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.AuthProjectionStateRepository;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
@@ -47,6 +48,7 @@ import lombok.extern.slf4j.Slf4j;
 public class AuthServiceImpl implements AuthService {
 
     private final AuthenticationManager authenticationManager;
+    private final AuthProjectionStateRepository authProjectionStateRepository;
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
@@ -161,6 +163,8 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void logoutAll(final String username) {
+        // Lock ordering contract: ProjectionState (S) -> User (X) -> TokenFamily (X, ASC) -> RefreshToken
+        this.authProjectionStateRepository.findSingletonForShare();
         User user = this.userRepository.findByUserNameForUpdate(username)
                 .filter(u -> !u.isDeleted())
                 .orElseThrow(() -> new UserNotFoundException(

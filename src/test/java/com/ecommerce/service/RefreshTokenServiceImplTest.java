@@ -31,6 +31,7 @@ import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.model.RefreshToken;
 import com.ecommerce.model.TokenFamily;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.AuthProjectionStateRepository;
 import com.ecommerce.repository.RefreshTokenRepository;
 import com.ecommerce.repository.RefreshTokenRepository.TokenLookupProjection;
 import com.ecommerce.repository.TokenFamilyRepository;
@@ -41,6 +42,9 @@ import com.ecommerce.service.impl.RefreshTokenServiceImpl;
 
 @ExtendWith(MockitoExtension.class)
 class RefreshTokenServiceImplTest {
+
+    @Mock
+    private AuthProjectionStateRepository authProjectionStateRepository;
 
     @Mock
     private RefreshTokenRepository refreshTokenRepository;

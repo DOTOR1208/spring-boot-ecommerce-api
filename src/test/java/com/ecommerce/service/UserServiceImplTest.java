@@ -42,12 +42,16 @@ import com.ecommerce.exception.UserNotFoundException;
 import com.ecommerce.mapper.UserMapper;
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.AuthProjectionStateRepository;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.impl.UserServiceImpl;
 
 @ExtendWith(MockitoExtension.class)
 class UserServiceImplTest {
+
+    @Mock
+    private AuthProjectionStateRepository authProjectionStateRepository;
 
     @Mock
     private UserRepository userRepository;

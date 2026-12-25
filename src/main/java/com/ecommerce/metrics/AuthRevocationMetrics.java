@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.springframework.stereotype.Component;
 
+import com.ecommerce.model.AuthProjectionStateStatus;
 import com.ecommerce.model.AuthRevocationOutboxEventType;
 
 import io.micrometer.core.instrument.Counter;
@@ -20,6 +21,8 @@ public class AuthRevocationMetrics {
     private final AtomicLong pendingCount = new AtomicLong(0L);
     private final AtomicLong deadCount = new AtomicLong(0L);
     private final AtomicLong oldestPendingAgeSeconds = new AtomicLong(0L);
+    private final AtomicLong projectionStateCode = new AtomicLong(AuthProjectionStateStatus.UNINITIALIZED.getCode());
+    private final AtomicLong projectionEpoch = new AtomicLong(0L);
 
     private final Counter fastPathSuccessCounter;
     private final Counter fastPathFailureCounter;
@@ -27,6 +30,7 @@ public class AuthRevocationMetrics {
     private final Counter deadCounter;
     private final Counter expiredCounter;
     private final Counter staleClaimCounter;
+    private final Counter recoveryFailureCounter;
 
     public AuthRevocationMetrics(final MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
@@ -65,6 +69,18 @@ public class AuthRevocationMetrics {
 
         this.staleClaimCounter = Counter.builder("auth.outbox.stale_claim.total")
                 .description("Total fenced outbox completion attempts rejected due to stale claim token")
+                .register(meterRegistry);
+
+        Gauge.builder("auth.projection.state", this.projectionStateCode, AtomicLong::get)
+                .description("Current Auth Redis projection readiness state code (0=UNINITIALIZED..4=DEGRADED)")
+                .register(meterRegistry);
+
+        Gauge.builder("auth.projection.epoch", this.projectionEpoch, AtomicLong::get)
+                .description("Current monotonic Auth Redis projection recovery epoch")
+                .register(meterRegistry);
+
+        this.recoveryFailureCounter = Counter.builder("auth.projection.recovery.failure.total")
+                .description("Total Auth Redis projection recovery failures or aborted attempts")
                 .register(meterRegistry);
     }
 
@@ -124,5 +140,16 @@ public class AuthRevocationMetrics {
         this.pendingCount.set(Math.max(0L, pending));
         this.deadCount.set(Math.max(0L, dead));
         this.oldestPendingAgeSeconds.set(Math.max(0L, oldestAgeSeconds));
+    }
+
+    public void updateProjectionState(final AuthProjectionStateStatus status, final long epoch) {
+        if (status != null) {
+            this.projectionStateCode.set(status.getCode());
+        }
+        this.projectionEpoch.set(Math.max(0L, epoch));
+    }
+
+    public void recordRecoveryFailure() {
+        this.recoveryFailureCounter.increment();
     }
 }

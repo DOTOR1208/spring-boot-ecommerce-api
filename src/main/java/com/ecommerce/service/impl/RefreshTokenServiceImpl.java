@@ -24,6 +24,7 @@ import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.model.RefreshToken;
 import com.ecommerce.model.TokenFamily;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.AuthProjectionStateRepository;
 import com.ecommerce.repository.RefreshTokenRepository;
 import com.ecommerce.repository.RefreshTokenRepository.TokenLookupProjection;
 import com.ecommerce.repository.TokenFamilyRepository;
@@ -42,6 +43,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final int TOKEN_BYTE_LENGTH = 32;
 
+    private final AuthProjectionStateRepository authProjectionStateRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final TokenFamilyRepository tokenFamilyRepository;
     private final UserRepository userRepository;
@@ -116,6 +118,10 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         TokenLookupProjection meta = this.refreshTokenRepository.findMetadataByTokenHash(tokenHash)
                 .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
 
+        // Lock ordering contract: ProjectionState (S) -> User (S) -> TokenFamily (X) -> RefreshToken
+        // Acquired before User (S) so reuse-detection revocation never reverses lock order.
+        this.authProjectionStateRepository.findSingletonForShare();
+
         User lockedUser = this.userRepository.findByIdForShare(meta.userId())
                 .orElseThrow(() -> new BadRequestException("Invalid refresh token"));
         Hibernate.initialize(lockedUser.getRoles());
@@ -170,6 +176,9 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             return;
         }
 
+        // Lock ordering contract: ProjectionState (S) -> TokenFamily (X) -> RefreshToken
+        this.authProjectionStateRepository.findSingletonForShare();
+
         String familyId = meta.familyId();
         TokenFamily family = this.tokenFamilyRepository.findByFamilyIdForUpdate(familyId).orElse(null);
         if (family != null && family.isRevoked()) {
@@ -193,6 +202,11 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     @Override
     @Transactional
     public void revokeFamilyById(final String familyId) {
+        if (!StringUtils.hasText(familyId)) {
+            return;
+        }
+        // Lock ordering contract: ProjectionState (S) -> TokenFamily (X) -> RefreshToken
+        this.authProjectionStateRepository.findSingletonForShare();
         revokeFamilyInternal(familyId);
     }
 

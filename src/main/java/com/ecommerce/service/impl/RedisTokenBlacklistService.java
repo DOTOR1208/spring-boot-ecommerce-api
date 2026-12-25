@@ -2,6 +2,7 @@ package com.ecommerce.service.impl;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,6 +11,8 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import com.ecommerce.model.AuthProjectionStateStatus;
+import com.ecommerce.service.ProjectionAuthDecision;
 import com.ecommerce.service.TokenBlacklistService;
 
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +20,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Service
 public class RedisTokenBlacklistService implements TokenBlacklistService {
+
+    public static final String PROJECTION_STATE_KEY = "auth:projection:state";
+    public static final String PROJECTION_EPOCH_KEY = "auth:projection:epoch";
 
     private static final String MIN_TOKEN_VERSION_KEY_PREFIX = "auth:min-token-version:";
     private static final String REVOKED_FAMILY_KEY_PREFIX = "auth:revoked-family:";
@@ -62,6 +68,37 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
                     + "  return 1 "
                     + "end "
                     + "return 0",
+            Long.class
+    );
+
+    /**
+     * Atomically fences a recovery start on Auth Redis.
+     * Only accepts strictly higher incomingEpoch and ALWAYS transitions state to REBUILDING (never READY).
+     * KEYS = [epochKey, stateKey], ARGV = [incomingEpoch]
+     */
+    private static final DefaultRedisScript<Long> START_RECOVERY_SCRIPT = new DefaultRedisScript<>(
+            "local curEpoch = tonumber(redis.call('GET', KEYS[1]) or '0') "
+                    + "local incEpoch = tonumber(ARGV[1]) "
+                    + "if not incEpoch or incEpoch <= curEpoch then "
+                    + "  return 0 "
+                    + "end "
+                    + "redis.call('SET', KEYS[1], ARGV[1]) "
+                    + "redis.call('SET', KEYS[2], 'REBUILDING') "
+                    + "return 1",
+            Long.class
+    );
+
+    /**
+     * Atomically publishes READY or DEGRADED on Auth Redis only if the current epoch matches expectedEpoch.
+     * Rejects nil epoch or superseded epoch so stale coordinators cannot flip READY.
+     * KEYS = [epochKey, stateKey], ARGV = [expectedEpoch, targetState]
+     */
+    private static final DefaultRedisScript<Long> PUBLISH_STATE_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) ~= ARGV[1] then "
+                    + "  return 0 "
+                    + "end "
+                    + "redis.call('SET', KEYS[2], ARGV[2]) "
+                    + "return 1",
             Long.class
     );
 
@@ -145,33 +182,102 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
 
     @Override
     public boolean isTokenRevoked(final String familyId, final Integer userId, final long tokenVersion) {
+        ProjectionAuthDecision decision = evaluateTokenStatus(familyId, userId, tokenVersion);
+        return decision == ProjectionAuthDecision.REVOKED || decision == ProjectionAuthDecision.UNAVAILABLE_503;
+    }
+
+    @Override
+    public ProjectionAuthDecision evaluateTokenStatus(
+            final String familyId,
+            final Integer userId,
+            final long tokenVersion) {
         if (!StringUtils.hasText(familyId) || userId == null || userId <= 0) {
-            return true;
+            return ProjectionAuthDecision.REVOKED;
         }
 
         List<String> keys = List.of(
+                PROJECTION_STATE_KEY,
+                PROJECTION_EPOCH_KEY,
                 REVOKED_FAMILY_KEY_PREFIX + familyId,
                 MIN_TOKEN_VERSION_KEY_PREFIX + userId
         );
 
         List<String> values = this.redisTemplate.opsForValue().multiGet(keys);
-        if (values == null || values.size() != 2) {
-            return false;
+        if (values == null || values.size() != 4) {
+            log.warn("Auth Redis MGET returned unexpected response; failing closed (503)");
+            return ProjectionAuthDecision.UNAVAILABLE_503;
         }
 
-        if (values.get(0) != null) {
-            log.warn("Rejected JWT token belonging to revoked family '{}'", familyId);
-            return true;
+        String state = values.get(0);
+        String epochRaw = values.get(1);
+        if (!isValidPositiveLong(epochRaw)) {
+            log.warn("Auth Redis projection epoch is missing or invalid ('{}'); failing closed (503)", epochRaw);
+            return ProjectionAuthDecision.UNAVAILABLE_503;
         }
-        if (StringUtils.hasText(values.get(1))) {
-            long minTokenVersion = Long.parseLong(values.get(1));
+
+        boolean isReady = AuthProjectionStateStatus.READY.name().equals(state);
+        boolean isDegraded = AuthProjectionStateStatus.DEGRADED.name().equals(state);
+        if (!isReady && !isDegraded) {
+            log.warn("Auth Redis projection state is '{}' (epoch={}); failing closed (503)", state, epochRaw);
+            return ProjectionAuthDecision.UNAVAILABLE_503;
+        }
+
+        if (values.get(2) != null) {
+            log.warn("Rejected JWT token belonging to revoked family '{}'", familyId);
+            return ProjectionAuthDecision.REVOKED;
+        }
+
+        if (StringUtils.hasText(values.get(3))) {
+            long minTokenVersion = Long.parseLong(values.get(3));
             if (tokenVersion < minTokenVersion) {
                 log.warn("Rejected JWT token for userId={} (tv={} < minTokenVersion={})",
                         userId, tokenVersion, minTokenVersion);
-                return true;
+                return ProjectionAuthDecision.REVOKED;
             }
         }
-        return false;
+
+        return isDegraded ? ProjectionAuthDecision.DEGRADED_CHECK_DB : ProjectionAuthDecision.ALLOWED;
+    }
+
+    @Override
+    public boolean startProjectionRecovery(final long incomingEpoch) {
+        if (incomingEpoch <= 0) {
+            return false;
+        }
+        Long result = this.redisTemplate.execute(
+                START_RECOVERY_SCRIPT,
+                List.of(PROJECTION_EPOCH_KEY, PROJECTION_STATE_KEY),
+                String.valueOf(incomingEpoch)
+        );
+        return Long.valueOf(1L).equals(result);
+    }
+
+    @Override
+    public boolean publishProjectionState(final long expectedEpoch, final AuthProjectionStateStatus targetState) {
+        if (expectedEpoch <= 0 || targetState == null) {
+            return false;
+        }
+        Long result = this.redisTemplate.execute(
+                PUBLISH_STATE_SCRIPT,
+                List.of(PROJECTION_EPOCH_KEY, PROJECTION_STATE_KEY),
+                String.valueOf(expectedEpoch),
+                targetState.name()
+        );
+        return Long.valueOf(1L).equals(result);
+    }
+
+    @Override
+    public Optional<String> getProjectionState() {
+        return Optional.ofNullable(this.redisTemplate.opsForValue().get(PROJECTION_STATE_KEY));
+    }
+
+    @Override
+    public Optional<Long> getProjectionEpoch() {
+        String raw = this.redisTemplate.opsForValue().get(PROJECTION_EPOCH_KEY);
+        if (!isValidPositiveLong(raw)) {
+            return Optional.empty();
+        }
+        return Optional.of(Long.parseLong(raw));
     }
 
     @Override
@@ -182,5 +288,16 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
         }
         long bufferSeconds = Math.max(0L, this.revocationTtlBufferSeconds);
         return (maxLifetimeSeconds + bufferSeconds) * 1000L;
+    }
+
+    private boolean isValidPositiveLong(final String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return false;
+        }
+        try {
+            return Long.parseLong(raw) > 0L;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
     }
 }

@@ -28,6 +28,16 @@ public interface AuthRevocationOutboxRepository extends JpaRepository<AuthRevoca
             @Param("now") Instant now,
             @Param("batchSize") int batchSize);
 
+    @Query(value = "SELECT * FROM auth_revocation_outbox "
+            + "WHERE (status = 'PENDING' AND expires_at > :now) "
+            + "   OR (status = 'PROCESSING' AND lease_until <= :now) "
+            + "ORDER BY id ASC "
+            + "LIMIT :batchSize "
+            + "FOR UPDATE SKIP LOCKED", nativeQuery = true)
+    List<AuthRevocationOutbox> findRecoveryDrainBatchForUpdate(
+            @Param("now") Instant now,
+            @Param("batchSize") int batchSize);
+
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("UPDATE AuthRevocationOutbox o "
             + "SET o.status = :processedStatus, o.processedAt = :processedAt, o.lastError = NULL "
@@ -118,6 +128,8 @@ public interface AuthRevocationOutboxRepository extends JpaRepository<AuthRevoca
             @Param("cutoff") Instant cutoff);
 
     long countByStatusIn(Collection<AuthRevocationOutboxStatus> statuses);
+
+    long countByStatusInAndExpiresAtAfter(Collection<AuthRevocationOutboxStatus> statuses, Instant now);
 
     long countByStatusAndExpiresAtAfter(AuthRevocationOutboxStatus status, Instant now);
 

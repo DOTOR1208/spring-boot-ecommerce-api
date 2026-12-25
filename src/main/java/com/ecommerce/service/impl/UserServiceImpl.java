@@ -27,6 +27,7 @@ import com.ecommerce.exception.UserNotFoundException;
 import com.ecommerce.mapper.UserMapper;
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.AuthProjectionStateRepository;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.service.AuthRevocationOutboxService;
@@ -42,6 +43,7 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class UserServiceImpl implements UserService {
 
+    private final AuthProjectionStateRepository authProjectionStateRepository;
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
     private final UserMapper userMapper;
@@ -113,6 +115,9 @@ public class UserServiceImpl implements UserService {
             throw new BadRequestException("New password and confirmation password do not match");
         }
 
+        // Lock ordering contract: ProjectionState (S) -> User (X) -> TokenFamily (X, ASC) -> RefreshToken
+        this.authProjectionStateRepository.findSingletonForShare();
+
         User user = this.userRepository.findByUserNameForUpdate(username)
                 .filter(u -> !u.isDeleted())
                 .orElseThrow(() -> new UserNotFoundException(String.format("User not found with username: %s", username)));
@@ -183,6 +188,9 @@ public class UserServiceImpl implements UserService {
     public void deleteUser(final Integer id) {
         log.info("Soft deleting user with ID: {}", id);
 
+        // Lock ordering contract: ProjectionState (S) -> User (X) -> TokenFamily (X, ASC) -> RefreshToken
+        this.authProjectionStateRepository.findSingletonForShare();
+
         User user = this.userRepository.findByIdForUpdate(id)
                 .filter(u -> !u.isDeleted())
                 .orElseThrow(() -> new UserNotFoundException(String.format("User not found with id: %d", id)));
@@ -221,6 +229,9 @@ public class UserServiceImpl implements UserService {
     @Transactional
     public UserResponseDto changeUserRoles(final Integer id, final ChangeUserRolesRequest request, final String actorUsername) {
         log.info("Changing roles for user ID: {} by actor '{}'", id, actorUsername);
+
+        // Lock ordering contract: ProjectionState (S) -> User (X) -> TokenFamily (X, ASC) -> RefreshToken
+        this.authProjectionStateRepository.findSingletonForShare();
 
         User user = this.userRepository.findByIdForUpdate(id)
                 .filter(u -> !u.isDeleted())
