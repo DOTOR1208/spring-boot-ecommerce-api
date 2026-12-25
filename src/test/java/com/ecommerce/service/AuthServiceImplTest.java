@@ -41,6 +41,7 @@ import com.ecommerce.exception.UserAlreadyExistException;
 import com.ecommerce.mapper.UserMapper;
 import com.ecommerce.model.Role;
 import com.ecommerce.model.User;
+import com.ecommerce.repository.AuthProjectionStateRepository;
 import com.ecommerce.repository.RoleRepository;
 import com.ecommerce.repository.UserRepository;
 import com.ecommerce.security.CustomUserDetails;
@@ -54,6 +55,9 @@ class AuthServiceImplTest {
 
     @Mock
     private AuthenticationManager authenticationManager;
+
+    @Mock
+    private AuthProjectionStateRepository authProjectionStateRepository;
 
     @Mock
     private UserRepository userRepository;

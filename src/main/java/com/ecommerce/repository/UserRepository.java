@@ -1,5 +1,6 @@
 package com.ecommerce.repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -60,4 +61,14 @@ public interface UserRepository extends JpaRepository<User, Integer> {
 
     @EntityGraph(attributePaths = {"cart"})
     Page<User> findByNameContainingIgnoreCase(String name, Pageable pageable);
+
+    @Query("SELECT u FROM User u "
+            + "WHERE u.tokenVersion > 0 "
+            + "  AND (u.tokenVersionUpdatedAt IS NULL OR u.tokenVersionUpdatedAt >= :cutoff) "
+            + "  AND (:afterUserId IS NULL OR u.id > :afterUserId) "
+            + "ORDER BY u.id ASC")
+    List<User> findVersionedUsersForProjectionBatch(
+            @Param("cutoff") Instant cutoff,
+            @Param("afterUserId") Integer afterUserId,
+            Pageable pageable);
 }
