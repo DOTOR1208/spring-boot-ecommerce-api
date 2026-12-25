@@ -57,4 +57,14 @@ public interface AuthProjectionStateRepository extends JpaRepository<AuthProject
             @Param("cuttingOverState") AuthProjectionStateStatus cuttingOverState,
             @Param("targetState") AuthProjectionStateStatus targetState,
             @Param("now") Instant now);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE AuthProjectionState s "
+            + "SET s.state = :targetState, s.updatedAt = :now "
+            + "WHERE s.id = 1 AND s.epoch = :expectedEpoch AND s.state = :expectedState")
+    int transitionReadyDegradedIfEpochMatches(
+            @Param("expectedEpoch") long expectedEpoch,
+            @Param("expectedState") AuthProjectionStateStatus expectedState,
+            @Param("targetState") AuthProjectionStateStatus targetState,
+            @Param("now") Instant now);
 }

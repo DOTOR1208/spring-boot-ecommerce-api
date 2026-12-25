@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -137,6 +138,25 @@ public interface AuthRevocationOutboxRepository extends JpaRepository<AuthRevoca
             AuthRevocationOutboxStatus status,
             AuthRevocationOutboxEventType eventType,
             Instant now);
+
+    @Query("SELECT DISTINCT o.targetKey FROM AuthRevocationOutbox o "
+            + "WHERE o.eventType = :eventType "
+            + "  AND o.status IN (:statuses) "
+            + "  AND o.expiresAt > :now")
+    Set<String> findTargetKeysByEventTypeAndStatusInAndExpiresAtAfter(
+            @Param("eventType") AuthRevocationOutboxEventType eventType,
+            @Param("statuses") Collection<AuthRevocationOutboxStatus> statuses,
+            @Param("now") Instant now);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE AuthRevocationOutbox o "
+            + "SET o.status = :pendingStatus, o.retryCount = 0, o.nextRetryAt = :now, "
+            + "    o.claimToken = NULL, o.leaseUntil = NULL, o.lastError = NULL "
+            + "WHERE o.status = :deadStatus AND o.expiresAt > :now")
+    int requeueUnexpiredDeadEvents(
+            @Param("deadStatus") AuthRevocationOutboxStatus deadStatus,
+            @Param("pendingStatus") AuthRevocationOutboxStatus pendingStatus,
+            @Param("now") Instant now);
 
     @Query("SELECT MIN(o.createdAt) FROM AuthRevocationOutbox o WHERE o.status IN (:statuses)")
     Optional<Instant> findOldestCreatedAtByStatusIn(

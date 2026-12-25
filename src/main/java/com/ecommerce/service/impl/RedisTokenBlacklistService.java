@@ -1,5 +1,6 @@
 package com.ecommerce.service.impl;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -98,6 +99,23 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
                     + "  return 0 "
                     + "end "
                     + "redis.call('SET', KEYS[2], ARGV[2]) "
+                    + "return 1",
+            Long.class
+    );
+
+    /**
+     * Atomically transitions READY <-> DEGRADED for Reconciliation only when both epoch and state match.
+     * Prevents Reconciliation from overwriting a newly started REBUILDING session at epoch + 1.
+     * KEYS = [epochKey, stateKey], ARGV = [expectedEpoch, expectedState, targetState]
+     */
+    private static final DefaultRedisScript<Long> TRANSITION_STATE_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) ~= ARGV[1] then "
+                    + "  return 0 "
+                    + "end "
+                    + "if redis.call('GET', KEYS[2]) ~= ARGV[2] then "
+                    + "  return 0 "
+                    + "end "
+                    + "redis.call('SET', KEYS[2], ARGV[3]) "
                     + "return 1",
             Long.class
     );
@@ -267,6 +285,24 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
     }
 
     @Override
+    public boolean transitionProjectionState(
+            final long expectedEpoch,
+            final AuthProjectionStateStatus expectedState,
+            final AuthProjectionStateStatus targetState) {
+        if (expectedEpoch <= 0 || expectedState == null || targetState == null) {
+            return false;
+        }
+        Long result = this.redisTemplate.execute(
+                TRANSITION_STATE_SCRIPT,
+                List.of(PROJECTION_EPOCH_KEY, PROJECTION_STATE_KEY),
+                String.valueOf(expectedEpoch),
+                expectedState.name(),
+                targetState.name()
+        );
+        return Long.valueOf(1L).equals(result);
+    }
+
+    @Override
     public Optional<String> getProjectionState() {
         return Optional.ofNullable(this.redisTemplate.opsForValue().get(PROJECTION_STATE_KEY));
     }
@@ -278,6 +314,49 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
             return Optional.empty();
         }
         return Optional.of(Long.parseLong(raw));
+    }
+
+    @Override
+    public List<Boolean> checkFamiliesPresent(final List<String> familyIds) {
+        if (familyIds == null || familyIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> keys = new ArrayList<>(familyIds.size());
+        for (String fid : familyIds) {
+            keys.add(REVOKED_FAMILY_KEY_PREFIX + fid);
+        }
+        List<String> values = this.redisTemplate.opsForValue().multiGet(keys);
+        List<Boolean> present = new ArrayList<>(familyIds.size());
+        for (int i = 0; i < familyIds.size(); i++) {
+            present.add(values != null && i < values.size() && values.get(i) != null);
+        }
+        return present;
+    }
+
+    @Override
+    public List<Long> getMinTokenVersions(final List<Integer> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> keys = new ArrayList<>(userIds.size());
+        for (Integer uid : userIds) {
+            keys.add(MIN_TOKEN_VERSION_KEY_PREFIX + uid);
+        }
+        List<String> values = this.redisTemplate.opsForValue().multiGet(keys);
+        List<Long> versions = new ArrayList<>(userIds.size());
+        for (int i = 0; i < userIds.size(); i++) {
+            String raw = (values != null && i < values.size()) ? values.get(i) : null;
+            if (StringUtils.hasText(raw)) {
+                try {
+                    versions.add(Long.parseLong(raw));
+                } catch (NumberFormatException ex) {
+                    versions.add(null);
+                }
+            } else {
+                versions.add(null);
+            }
+        }
+        return versions;
     }
 
     @Override

@@ -1,5 +1,6 @@
 package com.ecommerce.service;
 
+import java.util.List;
 import java.util.Optional;
 
 import com.ecommerce.model.AuthProjectionStateStatus;
@@ -26,9 +27,18 @@ public interface TokenBlacklistService {
 
     boolean publishProjectionState(long expectedEpoch, AuthProjectionStateStatus targetState);
 
+    boolean transitionProjectionState(
+            long expectedEpoch,
+            AuthProjectionStateStatus expectedState,
+            AuthProjectionStateStatus targetState);
+
     Optional<String> getProjectionState();
 
     Optional<Long> getProjectionEpoch();
+
+    List<Boolean> checkFamiliesPresent(List<String> familyIds);
+
+    List<Long> getMinTokenVersions(List<Integer> userIds);
 
     long getEffectiveRevocationWindowMillis();
 }

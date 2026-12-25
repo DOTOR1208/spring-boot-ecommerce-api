@@ -29,7 +29,7 @@ public interface TokenFamilyRepository extends JpaRepository<TokenFamily, String
 
     boolean existsByFamilyIdAndRevokedTrue(String familyId);
 
-    @Query("SELECT tf FROM TokenFamily tf "
+    @Query("SELECT tf FROM TokenFamily tf JOIN FETCH tf.user "
             + "WHERE tf.revoked = true "
             + "  AND (tf.revokedAt IS NULL OR tf.revokedAt >= :cutoff) "
             + "  AND (:afterFamilyId IS NULL OR tf.familyId > :afterFamilyId) "
