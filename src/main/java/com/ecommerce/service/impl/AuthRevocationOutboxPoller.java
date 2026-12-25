@@ -156,15 +156,48 @@ public class AuthRevocationOutboxPoller {
     }
 
     /**
+     * Actively drains unexpired PENDING outbox rows (including those in retry backoff) and expired-lease
+     * PROCESSING rows during projection recovery catch-up without holding any DB transaction during Redis calls.
+     */
+    public int drainForRecovery() {
+        int totalDrained = 0;
+        for (int batch = 0; batch < MAX_BATCHES_PER_SCHEDULED_TICK; batch++) {
+            List<ClaimedOutboxEvent> claimed = claimRecoveryDrainBatch();
+            if (claimed.isEmpty()) {
+                break;
+            }
+            for (ClaimedOutboxEvent event : claimed) {
+                processClaimedEvent(event);
+            }
+            totalDrained += claimed.size();
+            if (claimed.size() < this.batchSize) {
+                break;
+            }
+        }
+        refreshOutboxGaugesSafe();
+        return totalDrained;
+    }
+
+    /**
      * Claims a batch of eligible events in an isolated REQUIRES_NEW DB transaction without any Redis I/O.
      */
     public List<ClaimedOutboxEvent> claimBatch() {
+        return claimBatchInternal(false);
+    }
+
+    private List<ClaimedOutboxEvent> claimRecoveryDrainBatch() {
+        return claimBatchInternal(true);
+    }
+
+    private List<ClaimedOutboxEvent> claimBatchInternal(final boolean recoveryDrain) {
         final String claimToken = UUID.randomUUID().toString();
         final Instant now = Instant.now(this.clock);
         final Instant leaseUntil = now.plusMillis(this.leaseDurationMs);
 
         List<ClaimedOutboxEvent> result = this.requiresNewTx.execute(status -> {
-            List<AuthRevocationOutbox> rows = this.outboxRepository.findClaimableBatchForUpdate(now, this.batchSize);
+            List<AuthRevocationOutbox> rows = recoveryDrain
+                    ? this.outboxRepository.findRecoveryDrainBatchForUpdate(now, this.batchSize)
+                    : this.outboxRepository.findClaimableBatchForUpdate(now, this.batchSize);
             if (rows.isEmpty()) {
                 return List.of();
             }
