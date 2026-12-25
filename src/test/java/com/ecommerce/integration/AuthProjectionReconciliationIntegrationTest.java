@@ -79,12 +79,11 @@ class AuthProjectionReconciliationIntegrationTest extends BaseIntegrationTest {
         this.outboxRepository.deleteAll();
         ReflectionTestUtils.setField(this.adminAuthOutboxController, "lastTriggeredAtMillis", new AtomicLong(0L));
 
+        // Always resync Auth Redis from shared MySQL baseline so earlier integration tests
+        // (e.g. intentional Redis key deletions in TokenVersionIntegrationTest) do not trigger false drift.
         this.recoveryService.ensureSingletonExists();
-        if (!AuthProjectionStateStatus.READY.name().equals(tokenBlacklistService.getProjectionState().orElse(null))
-                || tokenBlacklistService.getProjectionEpoch().isEmpty()) {
-            resetDbToUninitialized();
-            assertThat(this.recoveryService.runRecovery()).isEqualTo(AuthProjectionStateStatus.READY);
-        }
+        resetDbToUninitialized();
+        assertThat(this.recoveryService.runRecovery()).isEqualTo(AuthProjectionStateStatus.READY);
     }
 
     private void resetDbToUninitialized() {

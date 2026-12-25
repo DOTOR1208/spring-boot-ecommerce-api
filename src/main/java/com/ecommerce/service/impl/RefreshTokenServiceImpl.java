@@ -242,7 +242,9 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     public void revokeAllUserRefreshTokens(final User user) {
         List<TokenFamily> activeFamilies = this.tokenFamilyRepository.findAllActiveByUserForUpdate(user);
         if (!activeFamilies.isEmpty()) {
-            Instant revokedAt = Instant.now();
+            Instant revokedAt = user.getTokenVersionUpdatedAt() != null
+                    ? user.getTokenVersionUpdatedAt()
+                    : Instant.now();
             for (TokenFamily family : activeFamilies) {
                 family.markRevoked(revokedAt);
             }

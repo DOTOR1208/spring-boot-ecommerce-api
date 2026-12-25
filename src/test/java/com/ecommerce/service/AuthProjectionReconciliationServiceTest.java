@@ -159,4 +159,46 @@ class AuthProjectionReconciliationServiceTest {
         assertEquals(AuthProjectionStateStatus.DEGRADED.getCode(),
                 meterRegistry.get("auth.projection.state").gauge().value());
     }
+
+    @Test
+    @DisplayName("reconcileOnce - Does not flag false R9 drift for families revoked by logout-all when user min-token-version is synced")
+    void reconcileOnce_FamilyCoveredByUserMinTokenVersion_NoFalseDrift() {
+        when(transactionManager.getTransaction(any(TransactionDefinition.class)))
+                .thenReturn(new SimpleTransactionStatus());
+        AuthProjectionState ready = AuthProjectionState.builder()
+                .id(1).state(AuthProjectionStateStatus.READY).epoch(4L).updatedAt(NOW).build();
+        when(projectionStateRepository.findById(1)).thenReturn(Optional.of(ready));
+        when(projectionStateRepository.findDbCurrentTimestamp()).thenReturn(Timestamp.from(NOW));
+        when(tokenBlacklistService.getProjectionState()).thenReturn(Optional.of("READY"));
+        when(tokenBlacklistService.getProjectionEpoch()).thenReturn(Optional.of(4L));
+        when(tokenBlacklistService.getEffectiveRevocationWindowMillis()).thenReturn(960_000L);
+        when(outboxRepository.findTargetKeysByEventTypeAndStatusInAndExpiresAtAfter(any(), any(), any()))
+                .thenReturn(Set.of());
+
+        com.ecommerce.model.User owner = com.ecommerce.model.User.builder()
+                .id(7)
+                .tokenVersion(1L)
+                .tokenVersionUpdatedAt(NOW.minusSeconds(10))
+                .build();
+        TokenFamily familyFromLogoutAll = TokenFamily.builder()
+                .familyId("fam-from-logout-all")
+                .user(owner)
+                .revoked(true)
+                .revokedAt(NOW.minusSeconds(10))
+                .build();
+
+        when(tokenFamilyRepository.findRevokedForProjectionBatch(any(), any(), any()))
+                .thenReturn(List.of(familyFromLogoutAll));
+        when(userRepository.findVersionedUsersForProjectionBatch(any(), any(), any()))
+                .thenReturn(List.of(owner));
+        when(tokenBlacklistService.getMinTokenVersions(List.of(7))).thenReturn(List.of(1L));
+        when(outboxRepository.countByStatusAndEventTypeAndExpiresAtAfter(
+                eq(AuthRevocationOutboxStatus.DEAD), eq(AuthRevocationOutboxEventType.REVOKE_FAMILY), any()))
+                .thenReturn(0L);
+
+        assertFalse(reconciliationService.reconcileOnce());
+        verify(tokenBlacklistService, never()).checkFamiliesPresent(any());
+        verify(recoveryService, never()).runRecovery();
+        assertEquals(0.0, meterRegistry.get("auth.projection.drift.detected.total").counter().count());
+    }
 }

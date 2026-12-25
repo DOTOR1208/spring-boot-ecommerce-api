@@ -167,6 +167,11 @@ public class AuthProjectionReconciliationService {
             }
             List<String> fidsToCheck = new ArrayList<>();
             for (TokenFamily family : batch) {
+                if (isCoveredByUserTokenVersion(family)) {
+                    // User-wide revocation (logoutAll/changePassword/deleteUser/changeRoles) relies on
+                    // auth:min-token-version:{userId}, which is audited in step 2 below.
+                    continue;
+                }
                 if (!safeExplainedFamilies.contains(family.getFamilyId())) {
                     fidsToCheck.add(family.getFamilyId());
                 }
@@ -276,6 +281,18 @@ public class AuthProjectionReconciliationService {
                     currentState, desiredState, expectedEpoch, unexpiredDeadFamilies);
         }
         return false;
+    }
+
+    private boolean isCoveredByUserTokenVersion(final TokenFamily family) {
+        User owner = family.getUser();
+        if (owner == null || owner.getTokenVersion() <= 0L) {
+            return false;
+        }
+        Instant familyRevokedAt = family.getRevokedAt();
+        Instant userTvUpdatedAt = owner.getTokenVersionUpdatedAt();
+        return familyRevokedAt != null
+                && userTvUpdatedAt != null
+                && !familyRevokedAt.isAfter(userTvUpdatedAt);
     }
 
     private Instant findDbNow() {
