@@ -4,14 +4,8 @@ import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
 
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
-import org.springframework.cache.transaction.TransactionAwareCacheDecorator;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.ecommerce.dto.response.OrderDetailResponseDto;
 import com.ecommerce.dto.response.OrderResponseDto;
@@ -33,6 +27,8 @@ import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.OrderRepository;
 import com.ecommerce.repository.ProductRepository;
 import com.ecommerce.service.OrderService;
+import com.ecommerce.service.ProductCacheService;
+import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -48,7 +44,7 @@ public class OrderServiceImpl implements OrderService {
     private final ProductRepository productRepository;
     private final InventoryRepository inventoryRepository;
     private final OrderMapper orderMapper;
-    private final ObjectProvider<CacheManager> cacheManagerProvider;
+    private final ProductCacheService productCacheService;
 
     @Override
     @Transactional
@@ -125,10 +121,7 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private void evictProductCaches(final List<OrderItem> orderItems) {
-        CacheManager cacheManager = this.cacheManagerProvider != null
-                ? this.cacheManagerProvider.getIfAvailable()
-                : null;
-        if (cacheManager == null) {
+        if (this.productCacheService == null || orderItems == null || orderItems.isEmpty()) {
             return;
         }
         List<Integer> productIds = orderItems.stream()
@@ -136,39 +129,14 @@ public class OrderServiceImpl implements OrderService {
                 .distinct()
                 .toList();
 
-        Runnable evictionTask = () -> {
+        TransactionUtils.afterCommit(() -> {
             try {
-                Cache productCache = unwrapTransactionAware(cacheManager.getCache("product"));
-                if (productCache != null) {
-                    productIds.forEach(productCache::evict);
-                }
-                Cache productsCache = unwrapTransactionAware(cacheManager.getCache("products"));
-                if (productsCache != null) {
-                    productsCache.evict("all");
-                }
+                this.productCacheService.evictProductStocks(productIds);
             } catch (RuntimeException ex) {
-                log.warn("Cache Redis eviction after checkout failed (fail-open) for productIds={}: {}",
+                log.warn("Cache Redis stock eviction after checkout failed (fail-open) for productIds={}: {}",
                         productIds, ex.getMessage());
             }
-        };
-
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    evictionTask.run();
-                }
-            });
-        } else {
-            evictionTask.run();
-        }
-    }
-
-    private Cache unwrapTransactionAware(final Cache cache) {
-        if (cache instanceof TransactionAwareCacheDecorator decorator) {
-            return decorator.getTargetCache();
-        }
-        return cache;
+        });
     }
 
     @Override
