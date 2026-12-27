@@ -7,8 +7,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -18,9 +18,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.ecommerce.cache.ProductCacheKeys;
 import com.ecommerce.dto.request.CartRequestDto;
 import com.ecommerce.dto.request.ProductRequestDto;
-import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.model.Inventory;
 import com.ecommerce.model.Product;
 import com.ecommerce.service.ProductService;
@@ -30,7 +30,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 class ProductCatalogIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
-    private CacheManager cacheManager;
+    @Qualifier("stringRedisTemplate")
+    private StringRedisTemplate cacheRedisTemplate;
 
     @Autowired
     private ProductService productService;
@@ -219,22 +220,24 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
                 .getBody().get("data");
         Integer productId = created.get("id").asInt();
 
-        Cache productCache = cacheManager.getCache("product");
-        assertThat(productCache).isNotNull();
-        assertThat(productCache.get(productId)).isNull();
+        String metaKey = ProductCacheKeys.metaKey(productId);
+        String stockKey = ProductCacheKeys.stockKey(productId);
+        assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).isNull();
+        assertThat(cacheRedisTemplate.opsForValue().get(stockKey)).isNull();
 
-        // First GET -> Cache Miss -> populates Redis
+        // First GET -> Cache Miss -> populates Redis meta and stock keys
         ResponseEntity<JsonNode> firstGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
         assertThat(firstGet.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(firstGet.getBody().get("data").get("price").asDouble()).isEqualTo(199.0);
-        assertThat(productCache.get(productId, ProductResponseDto.class)).isNotNull();
+        assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).contains("199.0");
+        assertThat(cacheRedisTemplate.opsForValue().get(stockKey)).isEqualTo("V:20");
 
         // Second GET -> Cache Hit (served from Redis)
         ResponseEntity<JsonNode> secondGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
         assertThat(secondGet.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(secondGet.getBody().get("data").get("price").asDouble()).isEqualTo(199.0);
 
-        // Update product -> Evicts Redis cache
+        // Update product metadata -> Evicts ONLY meta key, keeps stock key warm
         ProductRequestDto updateReq = ProductRequestDto.builder()
                 .name("Keychron Q1 Pro V2")
                 .itemCode(7010)
@@ -242,12 +245,13 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
                 .price(229.0)
                 .build();
         restTemplate.exchange("/api/products/" + productId, HttpMethod.PUT, new HttpEntity<>(updateReq, headers), JsonNode.class);
-        assertThat(productCache.get(productId)).isNull();
+        assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).isNull();
+        assertThat(cacheRedisTemplate.opsForValue().get(stockKey)).isEqualTo("V:20");
 
-        // Next GET -> fetches fresh value from MySQL and re-caches
+        // Next GET -> fetches fresh metadata from MySQL and re-caches
         ResponseEntity<JsonNode> thirdGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
         assertThat(thirdGet.getBody().get("data").get("price").asDouble()).isEqualTo(229.0);
-        assertThat(productCache.get(productId, ProductResponseDto.class).getPrice()).isEqualTo(229.0);
+        assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).contains("229.0");
     }
 
     @Test
@@ -306,10 +310,10 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
         // Warm up product cache with price = 120.0
         ResponseEntity<JsonNode> warmed = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
         assertThat(warmed.getStatusCode()).isEqualTo(HttpStatus.OK);
-        Cache productCache = cacheManager.getCache("product");
-        assertThat(productCache).isNotNull();
-        assertThat(productCache.get(productId, ProductResponseDto.class)).isNotNull();
-        assertThat(productCache.get(productId, ProductResponseDto.class).getPrice()).isEqualTo(120.0);
+        String metaKey = ProductCacheKeys.metaKey(productId);
+        String stockKey = ProductCacheKeys.stockKey(productId);
+        assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).contains("120.0");
+        assertThat(cacheRedisTemplate.opsForValue().get(stockKey)).isEqualTo("V:15");
 
         // Update product inside a transaction that rolls back -> cache MUST NOT be evicted
         TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
@@ -325,11 +329,10 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
             status.setRollbackOnly();
         });
 
-        ProductResponseDto cachedAfterRollback = productCache.get(productId, ProductResponseDto.class);
-        assertThat(cachedAfterRollback).isNotNull();
-        assertThat(cachedAfterRollback.getPrice()).isEqualTo(120.0);
+        assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).contains("120.0");
+        assertThat(cacheRedisTemplate.opsForValue().get(stockKey)).isEqualTo("V:15");
 
-        // Now commit a real update -> cache MUST be evicted after commit
+        // Now commit a real update -> meta cache MUST be evicted after commit (stock remains warm)
         ProductRequestDto committedReq = ProductRequestDto.builder()
                 .name("Keychron K2 Committed")
                 .itemCode(7012)
@@ -343,7 +346,8 @@ class ProductCatalogIntegrationTest extends BaseIntegrationTest {
                 JsonNode.class
         );
         assertThat(putRes.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(productCache.get(productId)).isNull();
+        assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).isNull();
+        assertThat(cacheRedisTemplate.opsForValue().get(stockKey)).isEqualTo("V:15");
 
         ResponseEntity<JsonNode> afterCommitGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
         assertThat(afterCommitGet.getBody().get("data").get("price").asDouble()).isEqualTo(150.0);

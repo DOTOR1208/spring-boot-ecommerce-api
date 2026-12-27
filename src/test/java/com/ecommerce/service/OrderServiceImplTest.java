@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -25,9 +24,6 @@ import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
 
 import com.ecommerce.dto.response.OrderDetailResponseDto;
 import com.ecommerce.dto.response.OrderResponseDto;
@@ -73,7 +69,7 @@ class OrderServiceImplTest {
     private OrderMapper orderMapper;
 
     @Mock
-    private ObjectProvider<CacheManager> cacheManagerProvider;
+    private ProductCacheService productCacheService;
 
     @InjectMocks
     private OrderServiceImpl orderService;
@@ -156,6 +152,8 @@ class OrderServiceImplTest {
         verify(orderRepository, times(1)).save(any(Orders.class));
         verify(cartItemRepository, times(1)).deleteByCart(sampleCart);
         verify(cartItemRepository, times(1)).flush();
+        verify(productCacheService, times(1)).evictProductStocks(List.of(100));
+        verify(productCacheService, never()).evictProductMeta(100);
     }
 
     @Test
@@ -168,11 +166,8 @@ class OrderServiceImplTest {
                 .quantity(2)
                 .build();
 
-        CacheManager cacheManager = mock(CacheManager.class);
-        Cache productCache = mock(Cache.class);
-        when(cacheManagerProvider.getIfAvailable()).thenReturn(cacheManager);
-        when(cacheManager.getCache("product")).thenReturn(productCache);
-        doThrow(new RuntimeException("Redis cache down")).when(productCache).evict(100);
+        doThrow(new RuntimeException("Redis cache down"))
+                .when(productCacheService).evictProductStocks(List.of(100));
 
         when(cartRepository.findByUserForUpdate(sampleUser)).thenReturn(Optional.of(sampleCart));
         when(cartItemRepository.findWithProductByCart(sampleCart)).thenReturn(List.of(cartItem));
@@ -184,7 +179,7 @@ class OrderServiceImplTest {
 
         assertNotNull(result);
         assertEquals(50, result.getOrderId());
-        verify(productCache, times(1)).evict(100);
+        verify(productCacheService, times(1)).evictProductStocks(List.of(100));
     }
 
     @Test
