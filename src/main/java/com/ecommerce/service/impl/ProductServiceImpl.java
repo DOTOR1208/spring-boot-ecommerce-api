@@ -4,9 +4,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
-import org.springframework.cache.annotation.Caching;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -23,8 +20,10 @@ import com.ecommerce.model.Inventory;
 import com.ecommerce.model.Product;
 import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.ProductRepository;
+import com.ecommerce.service.ProductCacheService;
 import com.ecommerce.service.ProductService;
 import com.ecommerce.utils.DatabaseConstraintUtils;
+import com.ecommerce.utils.TransactionUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -39,10 +38,10 @@ public class ProductServiceImpl implements ProductService {
     private final ProductRepository productRepository;
     private final InventoryRepository inventoryRepository;
     private final ProductMapper productMapper;
+    private final ProductCacheService productCacheService;
 
     @Override
     @Transactional(readOnly = true)
-    @Cacheable(value = "products", key = "'all'")
     public List<ProductResponseDto> getAllProducts() {
         log.info("Fetching all products");
         List<Product> products = this.productRepository.findAll();
@@ -59,21 +58,13 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
-    @Transactional(readOnly = true)
-    @Cacheable(value = "product", key = "#id")
     public ProductResponseDto getProductById(final Integer id) {
         log.info("Fetching product by ID: {}", id);
-        Product product = this.productRepository.findById(id)
-                .orElseThrow(() -> new ProductNotFoundException(String.format("Product not found with id: %d", id)));
-        int stock = this.inventoryRepository.findById(id)
-                .map(Inventory::getStock)
-                .orElse(0);
-        return toDtoWithStock(product, stock);
+        return this.productCacheService.getProductById(id);
     }
 
     @Override
     @Transactional
-    @CacheEvict(value = "products", key = "'all'")
     public ProductResponseDto createProduct(final ProductRequestDto request) {
         log.info("Creating product with name: '{}', itemCode: {}", request.getName(), request.getItemCode());
 
@@ -110,18 +101,19 @@ public class ProductServiceImpl implements ProductService {
                 .stock(initialStock)
                 .build();
         Inventory savedInventory = this.inventoryRepository.saveAndFlush(inventory);
+        Integer savedProductId = savedProduct.getId();
+        runCacheSyncAfterCommit(
+                () -> this.productCacheService.evictOnProductCreated(savedProductId),
+                "evictOnProductCreated productId=" + savedProductId
+        );
 
         log.info("Product created successfully with ID: {}, initial stock: {}",
-                savedProduct.getId(), savedInventory.getStock());
+                savedProductId, savedInventory.getStock());
         return toDtoWithStock(savedProduct, savedInventory.getStock());
     }
 
     @Override
     @Transactional
-    @Caching(evict = {
-            @CacheEvict(value = "product", key = "#id"),
-            @CacheEvict(value = "products", key = "'all'")
-    })
     public ProductResponseDto updateProduct(final Integer id, final ProductRequestDto request) {
         log.info("Updating product metadata with ID: {}", id);
 
@@ -159,16 +151,16 @@ public class ProductServiceImpl implements ProductService {
         int currentStock = this.inventoryRepository.findById(id)
                 .map(Inventory::getStock)
                 .orElse(0);
+        runCacheSyncAfterCommit(
+                () -> this.productCacheService.evictProductMeta(id),
+                "evictProductMeta productId=" + id
+        );
         log.info("Product metadata with ID: {} updated successfully", id);
         return toDtoWithStock(updatedProduct, currentStock);
     }
 
     @Override
     @Transactional
-    @Caching(evict = {
-            @CacheEvict(value = "product", key = "#id"),
-            @CacheEvict(value = "products", key = "'all'")
-    })
     public ProductResponseDto adjustStock(final Integer id, final AdjustStockRequest request) {
         int delta = request.getDelta();
         if (delta == 0) {
@@ -199,16 +191,16 @@ public class ProductServiceImpl implements ProductService {
         Product product = this.productRepository.findById(id)
                 .orElseThrow(() -> new ProductNotFoundException(String.format("Product not found with id: %d", id)));
 
+        runCacheSyncAfterCommit(
+                () -> this.productCacheService.evictProductStock(id),
+                "evictProductStock productId=" + id
+        );
         log.info("Stock for product ID: {} adjusted by {}. New stock: {}", id, delta, lockedInventory.getStock());
         return toDtoWithStock(product, lockedInventory.getStock());
     }
 
     @Override
     @Transactional
-    @Caching(evict = {
-            @CacheEvict(value = "product", key = "#id"),
-            @CacheEvict(value = "products", key = "'all'")
-    })
     public void deleteProduct(final Integer id) {
         log.info("Deleting product with ID: {}", id);
 
@@ -231,7 +223,24 @@ public class ProductServiceImpl implements ProductService {
             throw new BadRequestException("Cannot delete product because it is referenced by existing orders");
         }
 
+        runCacheSyncAfterCommit(
+                () -> this.productCacheService.markProductDeleted(id),
+                "markProductDeleted productId=" + id
+        );
         log.info("Product with ID: {} deleted successfully", id);
+    }
+
+    private void runCacheSyncAfterCommit(final Runnable action, final String operation) {
+        if (this.productCacheService == null) {
+            return;
+        }
+        TransactionUtils.afterCommit(() -> {
+            try {
+                action.run();
+            } catch (RuntimeException ex) {
+                log.warn("Post-commit product cache sync failed (fail-open) [{}]: {}", operation, ex.getMessage());
+            }
+        });
     }
 
     @Override

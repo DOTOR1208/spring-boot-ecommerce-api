@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -51,6 +52,9 @@ class ProductServiceImplTest {
 
     @Mock
     private ProductMapper productMapper;
+
+    @Mock
+    private ProductCacheService productCacheService;
 
     @InjectMocks
     private ProductServiceImpl productService;
@@ -131,11 +135,16 @@ class ProductServiceImplTest {
     }
 
     @Test
-    @DisplayName("getProductById: Should return ProductResponseDto when product exists")
+    @DisplayName("getProductById: Should delegate to ProductCacheService")
     void getProductById_WhenProductExists_ShouldReturnProductResponseDto() {
-        when(productRepository.findById(1)).thenReturn(Optional.of(sampleProduct));
-        when(inventoryRepository.findById(1)).thenReturn(Optional.of(sampleInventory));
-        when(productMapper.toDTO(sampleProduct)).thenReturn(sampleResponseDto);
+        ProductResponseDto cachedDto = ProductResponseDto.builder()
+                .id(1)
+                .name("MacBook Pro M3")
+                .itemCode(1001)
+                .price(2000.0)
+                .stock(10)
+                .build();
+        when(productCacheService.getProductById(1)).thenReturn(cachedDto);
 
         ProductResponseDto actual = productService.getProductById(1);
 
@@ -143,16 +152,18 @@ class ProductServiceImplTest {
         assertEquals(1, actual.getId());
         assertEquals("MacBook Pro M3", actual.getName());
         assertEquals(10, actual.getStock());
-        verify(productRepository, times(1)).findById(1);
+        verify(productCacheService, times(1)).getProductById(1);
+        verify(productRepository, never()).findById(anyInt());
     }
 
     @Test
-    @DisplayName("getProductById: Should throw ProductNotFoundException when product does not exist")
+    @DisplayName("getProductById: Should propagate ProductNotFoundException from ProductCacheService")
     void getProductById_WhenProductNotFound_ShouldThrowProductNotFoundException() {
-        when(productRepository.findById(999)).thenReturn(Optional.empty());
+        when(productCacheService.getProductById(999))
+                .thenThrow(new ProductNotFoundException("Product not found with id: 999"));
 
         assertThrows(ProductNotFoundException.class, () -> productService.getProductById(999));
-        verify(productRepository, times(1)).findById(999);
+        verify(productCacheService, times(1)).getProductById(999);
     }
 
     @Test
@@ -173,6 +184,7 @@ class ProductServiceImplTest {
         verify(productRepository, times(1)).existsByItemCode(1001);
         verify(productRepository, times(1)).saveAndFlush(sampleProduct);
         verify(inventoryRepository, times(1)).saveAndFlush(any(Inventory.class));
+        verify(productCacheService, times(1)).evictOnProductCreated(1);
     }
 
     @Test
@@ -217,6 +229,30 @@ class ProductServiceImplTest {
         assertEquals(10, actual.getStock());
         verify(productMapper, times(1)).updateEntityFromDto(updateRequest, sampleProduct);
         verify(productRepository, times(1)).saveAndFlush(sampleProduct);
+        verify(productCacheService, times(1)).evictProductMeta(1);
+        verify(productCacheService, never()).evictProductStock(anyInt());
+    }
+
+    @Test
+    @DisplayName("updateProduct: Should succeed fail-open when post-commit metadata cache eviction throws")
+    void updateProduct_WhenCacheEvictionFails_ShouldStillSucceedFailOpen() {
+        ProductRequestDto updateRequest = ProductRequestDto.builder()
+                .name("MacBook Pro M3 FailOpen")
+                .itemCode(1001)
+                .price(2400.0)
+                .stock(10)
+                .build();
+        when(productRepository.findById(1)).thenReturn(Optional.of(sampleProduct));
+        when(productRepository.existsByName("MacBook Pro M3 FailOpen")).thenReturn(false);
+        when(productRepository.saveAndFlush(sampleProduct)).thenReturn(sampleProduct);
+        when(inventoryRepository.findById(1)).thenReturn(Optional.of(sampleInventory));
+        when(productMapper.toDTO(sampleProduct)).thenReturn(sampleResponseDto);
+        doThrow(new RuntimeException("Redis down")).when(productCacheService).evictProductMeta(1);
+
+        ProductResponseDto actual = productService.updateProduct(1, updateRequest);
+
+        assertNotNull(actual);
+        verify(productCacheService, times(1)).evictProductMeta(1);
     }
 
     @Test
@@ -262,6 +298,8 @@ class ProductServiceImplTest {
         assertEquals(15, actual.getStock());
         verify(inventoryRepository, times(1)).adjustStock(eq(1), eq(5), anyInt());
         verify(inventoryRepository, times(1)).findByProductIdForUpdate(1);
+        verify(productCacheService, times(1)).evictProductStock(1);
+        verify(productCacheService, never()).evictProductMeta(anyInt());
     }
 
     @Test
@@ -307,6 +345,7 @@ class ProductServiceImplTest {
         verify(inventoryRepository, times(1)).flush();
         verify(productRepository, times(1)).delete(sampleProduct);
         verify(productRepository, times(1)).flush();
+        verify(productCacheService, times(1)).markProductDeleted(1);
     }
 
     @Test

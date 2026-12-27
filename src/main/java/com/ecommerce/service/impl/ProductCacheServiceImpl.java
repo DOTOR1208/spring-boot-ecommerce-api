@@ -1,0 +1,164 @@
+package com.ecommerce.service.impl;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.stereotype.Service;
+
+import com.ecommerce.cache.CacheTtlPolicy;
+import com.ecommerce.cache.CacheValueEnvelope;
+import com.ecommerce.cache.ProductCacheKeys;
+import com.ecommerce.cache.ProductMetaCacheDto;
+import com.ecommerce.cache.ProductRedisCacheStore;
+import com.ecommerce.cache.ProductRedisCacheStore.MetaCacheLookup;
+import com.ecommerce.cache.ProductRedisCacheStore.ProductCachePair;
+import com.ecommerce.dto.response.ProductResponseDto;
+import com.ecommerce.exception.BadRequestException;
+import com.ecommerce.exception.ProductNotFoundException;
+import com.ecommerce.service.ProductCacheService;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Explicit Cache-Aside orchestrator for single-product reads and targeted post-commit invalidation.
+ *
+ * <p>Architectural guarantees:
+ * <ul>
+ *     <li>No {@code @Transactional} on this service: Redis {@code MGET}/{@code SET}/{@code UNLINK}
+ *         never run inside a DB transaction, and cache hits acquire zero HikariCP connections.</li>
+ *     <li>Metadata ({@code cache:product:v1:{id}:meta}) and stock ({@code cache:product:v1:{id}:stock})
+ *         have independent TTLs and targeted invalidations mirroring the DB split.</li>
+ *     <li>Accepted Phase 1 consistency trade-off: concurrent read-miss vs. write-evict can produce
+ *         bounded stale repopulation (bounded by jittered TTLs, especially short stock TTL), while
+ *         cart/checkout always validate authoritative stock and price directly against MySQL.</li>
+ * </ul>
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ProductCacheServiceImpl implements ProductCacheService {
+
+    private final ProductRedisCacheStore cacheStore;
+    private final ProductReadStore productReadStore;
+    private final CacheTtlPolicy ttlPolicy;
+
+    @Override
+    public ProductResponseDto getProductById(final Integer id) {
+        validatePositiveProductId(id);
+
+        ProductCachePair pair = this.cacheStore.getProductPair(id);
+        MetaCacheLookup metaLookup = pair.meta();
+
+        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.NEGATIVE_HIT) {
+            throw productNotFound(id);
+        }
+
+        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.HIT && pair.stock().isPresent()) {
+            return metaLookup.value().toResponseDto(pair.stock().get());
+        }
+
+        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.HIT) {
+            return loadStockOnly(id, metaLookup.value());
+        }
+
+        if (pair.stock().isPresent()) {
+            return loadMetaOnly(id, pair.stock().get());
+        }
+
+        return loadFullProduct(id);
+    }
+
+    @Override
+    public void evictOnProductCreated(final Integer productId) {
+        if (productId == null || productId <= 0) {
+            return;
+        }
+        this.cacheStore.evictAll(ProductCacheKeys.productKeys(productId));
+    }
+
+    @Override
+    public void evictProductMeta(final Integer productId) {
+        if (productId == null || productId <= 0) {
+            return;
+        }
+        this.cacheStore.evictAll(List.of(ProductCacheKeys.metaKey(productId)));
+    }
+
+    @Override
+    public void evictProductStock(final Integer productId) {
+        if (productId == null || productId <= 0) {
+            return;
+        }
+        this.cacheStore.evictAll(List.of(ProductCacheKeys.stockKey(productId)));
+    }
+
+    @Override
+    public void evictProductStocks(final Collection<Integer> productIds) {
+        if (productIds == null || productIds.isEmpty()) {
+            return;
+        }
+        List<String> stockKeys = productIds.stream()
+                .filter(id -> id != null && id > 0)
+                .distinct()
+                .map(ProductCacheKeys::stockKey)
+                .toList();
+        this.cacheStore.evictAll(stockKeys);
+    }
+
+    @Override
+    public void markProductDeleted(final Integer productId) {
+        if (productId == null || productId <= 0) {
+            return;
+        }
+        this.cacheStore.putNegativeMeta(productId, this.ttlPolicy.negativeTtlMillis());
+        this.cacheStore.evictAll(List.of(ProductCacheKeys.stockKey(productId)));
+    }
+
+    private ProductResponseDto loadStockOnly(final Integer id, final ProductMetaCacheDto cachedMeta) {
+        Optional<Integer> stockOpt = this.productReadStore.findStockIfProductExists(id);
+        if (stockOpt.isEmpty()) {
+            log.info("Self-healing stale product metadata cache for deleted product ID {}", id);
+            this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
+            throw productNotFound(id);
+        }
+        int stock = stockOpt.get();
+        this.cacheStore.putStock(id, stock, this.ttlPolicy.stockTtlMillis());
+        return cachedMeta.toResponseDto(stock);
+    }
+
+    private ProductResponseDto loadMetaOnly(final Integer id, final int cachedStock) {
+        Optional<ProductMetaCacheDto> metaOpt = this.productReadStore.findProductMetaById(id);
+        if (metaOpt.isEmpty()) {
+            this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
+            this.cacheStore.evictAll(List.of(ProductCacheKeys.stockKey(id)));
+            throw productNotFound(id);
+        }
+        ProductMetaCacheDto loadedMeta = metaOpt.get();
+        this.cacheStore.putMeta(id, loadedMeta, this.ttlPolicy.metaTtlMillis());
+        return loadedMeta.toResponseDto(cachedStock);
+    }
+
+    private ProductResponseDto loadFullProduct(final Integer id) {
+        Optional<ProductReadStore.LoadedProduct> loadedOpt = this.productReadStore.findProductWithStockById(id);
+        if (loadedOpt.isEmpty()) {
+            this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
+            throw productNotFound(id);
+        }
+        ProductReadStore.LoadedProduct loaded = loadedOpt.get();
+        this.cacheStore.putMeta(id, loaded.meta(), this.ttlPolicy.metaTtlMillis());
+        this.cacheStore.putStock(id, loaded.stock(), this.ttlPolicy.stockTtlMillis());
+        return loaded.meta().toResponseDto(loaded.stock());
+    }
+
+    private void validatePositiveProductId(final Integer id) {
+        if (id == null || id <= 0) {
+            throw new BadRequestException("Product ID must be a positive integer");
+        }
+    }
+
+    private ProductNotFoundException productNotFound(final Integer id) {
+        return new ProductNotFoundException(String.format("Product not found with id: %d", id));
+    }
+}
