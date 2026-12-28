@@ -24,13 +24,15 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class ProductReadStore {
 
+    private static final int READ_TX_TIMEOUT_SECONDS = 4;
+
     private final ProductRepository productRepository;
     private final InventoryRepository inventoryRepository;
 
     public record LoadedProduct(ProductMetaCacheDto meta, int stock) {
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, timeout = READ_TX_TIMEOUT_SECONDS)
     public Optional<LoadedProduct> findProductWithStockById(final Integer id) {
         Optional<Product> productOpt = this.productRepository.findById(id);
         if (productOpt.isEmpty()) {
@@ -42,7 +44,7 @@ public class ProductReadStore {
         return Optional.of(new LoadedProduct(ProductMetaCacheDto.fromEntity(productOpt.get()), stock));
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, timeout = READ_TX_TIMEOUT_SECONDS)
     public Optional<ProductMetaCacheDto> findProductMetaById(final Integer id) {
         return this.productRepository.findById(id)
                 .map(ProductMetaCacheDto::fromEntity);
@@ -56,7 +58,7 @@ public class ProductReadStore {
      * cache invalidation was delayed or lost) does this check {@code productRepository.existsById(id)}
      * so callers can self-heal with a negative cache entry instead of caching a phantom {@code stock = 0}.
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, timeout = READ_TX_TIMEOUT_SECONDS)
     public Optional<Integer> findStockIfProductExists(final Integer id) {
         Optional<Inventory> inventoryOpt = this.inventoryRepository.findById(id);
         if (inventoryOpt.isPresent()) {

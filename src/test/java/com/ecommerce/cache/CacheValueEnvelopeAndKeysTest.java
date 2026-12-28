@@ -19,6 +19,7 @@ class CacheValueEnvelopeAndKeysTest {
     void productCacheKeys_ShouldIncludeSchemaVersionAndClusterHashTag() {
         assertEquals("cache:product:v1:{42}:meta", ProductCacheKeys.metaKey(42));
         assertEquals("cache:product:v1:{42}:stock", ProductCacheKeys.stockKey(42));
+        assertEquals("product:v1:42", ProductCacheKeys.singleFlightKey(42));
         assertEquals(
                 List.of("cache:product:v1:{42}:meta", "cache:product:v1:{42}:stock"),
                 ProductCacheKeys.productKeys(42)

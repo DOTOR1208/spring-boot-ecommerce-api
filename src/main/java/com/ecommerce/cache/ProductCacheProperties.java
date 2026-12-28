@@ -22,6 +22,8 @@ public class ProductCacheProperties {
 
     private double ttlJitterRatio = 0.20;
 
+    private long singleFlightTimeoutMs = 5000L;
+
     public long metaTtlMillis() {
         return Math.max(1L, this.metaTtlSeconds) * 1000L;
     }

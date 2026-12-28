@@ -8,7 +8,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.hibernate.SessionFactory;
@@ -140,11 +145,12 @@ class ProductCacheAsideIntegrationTest extends BaseIntegrationTest {
         doThrow(new RedisConnectionFailureException("Simulated Redis outage"))
                 .when(brokenTemplate).unlink(anyCollection());
 
+        ProductCacheProperties props = new ProductCacheProperties();
         ProductRedisCacheStore brokenStore = new ProductRedisCacheStore(
-                brokenTemplate, objectMapper, new ProductCacheProperties()
+                brokenTemplate, objectMapper, props
         );
         ProductCacheService failOpenService = new ProductCacheServiceImpl(
-                brokenStore, productReadStore, cacheTtlPolicy
+                brokenStore, productReadStore, cacheTtlPolicy, props
         );
 
         ProductResponseDto dto = failOpenService.getProductById(productId);
@@ -438,6 +444,87 @@ class ProductCacheAsideIntegrationTest extends BaseIntegrationTest {
         assertThat(healedGet.getBody().get("data").get("stock").asInt()).isEqualTo(3);
         assertThat(cacheRedisTemplate.opsForValue().get(stockKey)).isEqualTo("V:3");
         assertThat(cacheRedisTemplate.opsForValue().get(metaKey)).contains("100.0");
+    }
+
+    @Test
+    @DisplayName("T11a: SingleFlight coalesces 30 concurrent cold GETs for a hot product into exactly 1 DB transaction")
+    void t11a_singleFlightCoalesces30ConcurrentColdMissesIntoSingleDbTransaction() throws Exception {
+        String adminToken = createAdminAndGetToken("admin_cache_sf_t11a");
+        Integer productId = createProductViaApi(adminToken, "Flash Sale Hot GPU", 95008, 30, 899.0);
+        cacheRedisTemplate.delete(ProductCacheKeys.productKeys(productId));
+
+        int concurrentRequests = 30;
+        CyclicBarrier barrier = new CyclicBarrier(concurrentRequests);
+        ExecutorService pool = Executors.newFixedThreadPool(concurrentRequests);
+
+        Statistics stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        stats.setStatisticsEnabled(true);
+        try {
+            stats.clear();
+            List<Future<ResponseEntity<JsonNode>>> futures = new ArrayList<>();
+            for (int i = 0; i < concurrentRequests; i++) {
+                futures.add(pool.submit(() -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    return restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+                }));
+            }
+
+            for (Future<ResponseEntity<JsonNode>> future : futures) {
+                ResponseEntity<JsonNode> res = future.get(15, TimeUnit.SECONDS);
+                assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(res.getBody().get("data").get("price").asDouble()).isEqualTo(899.0);
+                assertThat(res.getBody().get("data").get("stock").asInt()).isEqualTo(30);
+            }
+
+            // Singleflight + Leader double-check MGET guarantees exactly 1 DB read transaction across 30 threads
+            assertThat(stats.getTransactionCount()).isEqualTo(1L);
+            assertThat(stats.getSessionOpenCount()).isEqualTo(1L);
+
+            // Subsequent GET is a pure Cache HIT with 0 DB transactions
+            stats.clear();
+            ResponseEntity<JsonNode> warmGet = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+            assertThat(warmGet.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(stats.getTransactionCount()).isZero();
+        } finally {
+            stats.setStatisticsEnabled(false);
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("T11b: SingleFlight coalesces 20 concurrent cold GETs for a nonexistent ID into 1 DB transaction + negative cache")
+    void t11b_singleFlightCoalesces20ConcurrentMissingProductRequestsIntoSingleDbTransaction() throws Exception {
+        int missingId = 999_992;
+        cacheRedisTemplate.delete(ProductCacheKeys.productKeys(missingId));
+
+        int concurrentRequests = 20;
+        CyclicBarrier barrier = new CyclicBarrier(concurrentRequests);
+        ExecutorService pool = Executors.newFixedThreadPool(concurrentRequests);
+
+        Statistics stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        stats.setStatisticsEnabled(true);
+        try {
+            stats.clear();
+            List<Future<ResponseEntity<JsonNode>>> futures = new ArrayList<>();
+            for (int i = 0; i < concurrentRequests; i++) {
+                futures.add(pool.submit(() -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    return restTemplate.getForEntity("/api/products/" + missingId, JsonNode.class);
+                }));
+            }
+
+            for (Future<ResponseEntity<JsonNode>> future : futures) {
+                ResponseEntity<JsonNode> res = future.get(15, TimeUnit.SECONDS);
+                assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+            }
+
+            assertThat(stats.getTransactionCount()).isEqualTo(1L);
+            assertThat(cacheRedisTemplate.opsForValue().get(ProductCacheKeys.metaKey(missingId)))
+                    .isEqualTo(CacheValueEnvelope.NEGATIVE_SENTINEL);
+        } finally {
+            stats.setStatisticsEnabled(false);
+            pool.shutdownNow();
+        }
     }
 
     private Integer createProductViaApi(
