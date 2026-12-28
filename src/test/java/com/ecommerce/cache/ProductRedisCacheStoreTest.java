@@ -90,18 +90,21 @@ class ProductRedisCacheStoreTest {
         assertEquals(CacheValueEnvelope.LookupStatus.HIT, hitPair.meta().status());
         assertEquals("Keyboard", hitPair.meta().value().name());
         assertEquals(Optional.of(25), hitPair.stock());
+        assertTrue(hitPair.redisAvailable());
 
         when(valueOperations.multiGet(ProductCacheKeys.productKeys(11)))
                 .thenReturn(Arrays.asList("N:", null));
         ProductCachePair negativePair = store.getProductPair(11);
         assertEquals(CacheValueEnvelope.LookupStatus.NEGATIVE_HIT, negativePair.meta().status());
         assertEquals(Optional.empty(), negativePair.stock());
+        assertTrue(negativePair.redisAvailable());
 
         when(valueOperations.multiGet(ProductCacheKeys.productKeys(12)))
                 .thenReturn(List.of("V:{corrupted-json", "V:NaN"));
         ProductCachePair corruptedPair = store.getProductPair(12);
         assertEquals(CacheValueEnvelope.LookupStatus.MISS, corruptedPair.meta().status());
         assertEquals(Optional.empty(), corruptedPair.stock());
+        assertTrue(corruptedPair.redisAvailable());
     }
 
     @Test
@@ -117,6 +120,7 @@ class ProductRedisCacheStoreTest {
         ProductCachePair pair = assertDoesNotThrow(() -> store.getProductPair(1));
         assertEquals(CacheValueEnvelope.LookupStatus.MISS, pair.meta().status());
         assertEquals(Optional.empty(), pair.stock());
+        assertFalse(pair.redisAvailable());
 
         ProductMetaCacheDto meta = new ProductMetaCacheDto(1, "Mouse", null, 100, null, null, 50.0);
         assertDoesNotThrow(() -> store.putMeta(1, meta, 60_000L));
@@ -152,6 +156,7 @@ class ProductRedisCacheStoreTest {
         store.evictAll(List.of("cache:product:v1:{1}:meta"));
 
         assertEquals(CacheValueEnvelope.LookupStatus.MISS, pair.meta().status());
+        assertFalse(pair.redisAvailable());
         verifyNoInteractions(redisTemplate);
     }
 }

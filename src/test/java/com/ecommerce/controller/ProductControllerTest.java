@@ -38,6 +38,7 @@ import com.ecommerce.dto.request.AdjustStockRequest;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.exception.ProductNotFoundException;
+import com.ecommerce.exception.SingleFlightTimeoutException;
 import com.ecommerce.handler.GlobalExceptionHandler;
 import com.ecommerce.service.ProductService;
 import com.ecommerce.service.TokenBlacklistService;
@@ -135,6 +136,21 @@ class ProductControllerTest {
                 .andExpect(jsonPath("$.message").value("Product not found with id: 99"));
 
         verify(productService).getProductById(99);
+    }
+
+    @Test
+    @DisplayName("GET /api/products/{id} - When SingleFlight follower times out, returns 503 Service Unavailable")
+    void getProductById_SingleFlightTimeout_Returns503() throws Exception {
+        when(productService.getProductById(1))
+                .thenThrow(new SingleFlightTimeoutException("Product data is temporarily busy, please retry"));
+
+        mockMvc.perform(get("/api/products/1"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.operationType").value("FAILURE"))
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.domain").value("cache"));
+
+        verify(productService).getProductById(1);
     }
 
     @Test
