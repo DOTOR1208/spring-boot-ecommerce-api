@@ -23,6 +23,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.BaseException;
 import com.ecommerce.exception.ResourceNotFoundException;
+import com.ecommerce.exception.SingleFlightTimeoutException;
 import com.ecommerce.exception.UserAlreadyExistException;
 import com.ecommerce.envelope.ErrorCode;
 import com.ecommerce.envelope.ErrorResponse;
@@ -195,6 +196,16 @@ public class GlobalExceptionHandler {
                 ? "Invalid username or password"
                 : exception.getMessage();
         return ErrorResponse.of(ErrorCode.UNAUTHORIZED, "auth", message);
+    }
+
+    /**
+     * Handles SingleFlight follower timeout / interruption under high hot-key contention
+     */
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    @ExceptionHandler(SingleFlightTimeoutException.class)
+    public ErrorResponse handleSingleFlightTimeout(final SingleFlightTimeoutException exception) {
+        log.warn("Cache singleflight wait timeout: {}", exception.getMessage());
+        return ErrorResponse.of(ErrorCode.SERVICE_UNAVAILABLE, "cache", exception.getMessage());
     }
 
     /**

@@ -4,21 +4,24 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.ecommerce.cache.CacheTtlPolicy;
 import com.ecommerce.cache.CacheValueEnvelope;
 import com.ecommerce.cache.ProductCacheKeys;
+import com.ecommerce.cache.ProductCacheProperties;
 import com.ecommerce.cache.ProductMetaCacheDto;
 import com.ecommerce.cache.ProductRedisCacheStore;
 import com.ecommerce.cache.ProductRedisCacheStore.MetaCacheLookup;
 import com.ecommerce.cache.ProductRedisCacheStore.ProductCachePair;
+import com.ecommerce.cache.SingleFlightGroup;
 import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.service.ProductCacheService;
+import com.ecommerce.service.impl.ProductReadStore.LoadedProduct;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -30,6 +33,9 @@ import lombok.extern.slf4j.Slf4j;
  *         never run inside a DB transaction, and cache hits acquire zero HikariCP connections.</li>
  *     <li>Metadata ({@code cache:product:v1:{id}:meta}) and stock ({@code cache:product:v1:{id}:stock})
  *         have independent TTLs and targeted invalidations mirroring the DB split.</li>
+ *     <li>In-JVM per-key Singleflight ({@code product:v1:{id}}) coalesces concurrent cache misses
+ *         across full/meta/stock branches into a single DB leader, shares an immutable
+ *         {@link LoadedProduct} record, and builds a fresh {@link ProductResponseDto} per caller.</li>
  *     <li>Accepted Phase 1 consistency trade-off: concurrent read-miss vs. write-evict can produce
  *         bounded stale repopulation (bounded by jittered TTLs, especially short stock TTL), while
  *         cart/checkout always validate authoritative stock and price directly against MySQL.</li>
@@ -37,37 +43,57 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ProductCacheServiceImpl implements ProductCacheService {
 
     private final ProductRedisCacheStore cacheStore;
     private final ProductReadStore productReadStore;
     private final CacheTtlPolicy ttlPolicy;
+    private final SingleFlightGroup<LoadedProduct> singleFlightGroup;
+
+    @Autowired
+    public ProductCacheServiceImpl(
+            final ProductRedisCacheStore cacheStore,
+            final ProductReadStore productReadStore,
+            final CacheTtlPolicy ttlPolicy,
+            final ProductCacheProperties properties) {
+        this(cacheStore, productReadStore, ttlPolicy,
+                new SingleFlightGroup<>(properties.getSingleFlightTimeoutMs()));
+    }
+
+    public ProductCacheServiceImpl(
+            final ProductRedisCacheStore cacheStore,
+            final ProductReadStore productReadStore,
+            final CacheTtlPolicy ttlPolicy,
+            final SingleFlightGroup<LoadedProduct> singleFlightGroup) {
+        this.cacheStore = cacheStore;
+        this.productReadStore = productReadStore;
+        this.ttlPolicy = ttlPolicy;
+        this.singleFlightGroup = singleFlightGroup;
+    }
 
     @Override
     public ProductResponseDto getProductById(final Integer id) {
         validatePositiveProductId(id);
 
-        ProductCachePair pair = this.cacheStore.getProductPair(id);
-        MetaCacheLookup metaLookup = pair.meta();
+        ProductCachePair initialPair = this.cacheStore.getProductPair(id);
+        MetaCacheLookup initialMeta = initialPair.meta();
 
-        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.NEGATIVE_HIT) {
+        if (initialMeta.status() == CacheValueEnvelope.LookupStatus.NEGATIVE_HIT) {
             throw productNotFound(id);
         }
 
-        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.HIT && pair.stock().isPresent()) {
-            return metaLookup.value().toResponseDto(pair.stock().get());
+        if (initialMeta.status() == CacheValueEnvelope.LookupStatus.HIT && initialPair.stock().isPresent()) {
+            return initialMeta.value().toResponseDto(initialPair.stock().get());
         }
 
-        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.HIT) {
-            return loadStockOnly(id, metaLookup.value());
-        }
-
-        if (pair.stock().isPresent()) {
-            return loadMetaOnly(id, pair.stock().get());
-        }
-
-        return loadFullProduct(id);
+        boolean canUseRedis = initialPair.redisAvailable();
+        String flightKey = ProductCacheKeys.singleFlightKey(id);
+        LoadedProduct loaded = this.singleFlightGroup.execute(
+                flightKey,
+                () -> resolveMissAsLeader(id, canUseRedis)
+        );
+        // Build a fresh mutable DTO per caller from immutable LoadedProduct (zero shared mutable state)
+        return loaded.meta().toResponseDto(loaded.stock());
     }
 
     @Override
@@ -116,7 +142,39 @@ public class ProductCacheServiceImpl implements ProductCacheService {
         this.cacheStore.evictAll(List.of(ProductCacheKeys.stockKey(productId)));
     }
 
-    private ProductResponseDto loadStockOnly(final Integer id, final ProductMetaCacheDto cachedMeta) {
+    private LoadedProduct resolveMissAsLeader(final Integer id, final boolean canUseRedis) {
+        if (!canUseRedis) {
+            // Initial MGET already encountered Redis unavailability/timeout: skip double-check and
+            // Redis writes to avoid compounding Redis timeouts past the follower wait budget.
+            return this.productReadStore.findProductWithStockById(id)
+                    .orElseThrow(() -> productNotFound(id));
+        }
+
+        // Double-check Redis as Leader to close the registration race when a previous Leader
+        // populated cache and exited inFlight right before this caller registered.
+        ProductCachePair pair = this.cacheStore.getProductPair(id);
+        if (!pair.redisAvailable()) {
+            return this.productReadStore.findProductWithStockById(id)
+                    .orElseThrow(() -> productNotFound(id));
+        }
+
+        MetaCacheLookup metaLookup = pair.meta();
+        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.NEGATIVE_HIT) {
+            throw productNotFound(id);
+        }
+        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.HIT && pair.stock().isPresent()) {
+            return new LoadedProduct(metaLookup.value(), pair.stock().get());
+        }
+        if (metaLookup.status() == CacheValueEnvelope.LookupStatus.HIT) {
+            return loadStockOnly(id, metaLookup.value());
+        }
+        if (pair.stock().isPresent()) {
+            return loadMetaOnly(id, pair.stock().get());
+        }
+        return loadFullProduct(id);
+    }
+
+    private LoadedProduct loadStockOnly(final Integer id, final ProductMetaCacheDto cachedMeta) {
         Optional<Integer> stockOpt = this.productReadStore.findStockIfProductExists(id);
         if (stockOpt.isEmpty()) {
             log.info("Self-healing stale product metadata cache for deleted product ID {}", id);
@@ -125,10 +183,10 @@ public class ProductCacheServiceImpl implements ProductCacheService {
         }
         int stock = stockOpt.get();
         this.cacheStore.putStock(id, stock, this.ttlPolicy.stockTtlMillis());
-        return cachedMeta.toResponseDto(stock);
+        return new LoadedProduct(cachedMeta, stock);
     }
 
-    private ProductResponseDto loadMetaOnly(final Integer id, final int cachedStock) {
+    private LoadedProduct loadMetaOnly(final Integer id, final int cachedStock) {
         Optional<ProductMetaCacheDto> metaOpt = this.productReadStore.findProductMetaById(id);
         if (metaOpt.isEmpty()) {
             this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
@@ -137,19 +195,19 @@ public class ProductCacheServiceImpl implements ProductCacheService {
         }
         ProductMetaCacheDto loadedMeta = metaOpt.get();
         this.cacheStore.putMeta(id, loadedMeta, this.ttlPolicy.metaTtlMillis());
-        return loadedMeta.toResponseDto(cachedStock);
+        return new LoadedProduct(loadedMeta, cachedStock);
     }
 
-    private ProductResponseDto loadFullProduct(final Integer id) {
-        Optional<ProductReadStore.LoadedProduct> loadedOpt = this.productReadStore.findProductWithStockById(id);
+    private LoadedProduct loadFullProduct(final Integer id) {
+        Optional<LoadedProduct> loadedOpt = this.productReadStore.findProductWithStockById(id);
         if (loadedOpt.isEmpty()) {
             this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
             throw productNotFound(id);
         }
-        ProductReadStore.LoadedProduct loaded = loadedOpt.get();
+        LoadedProduct loaded = loadedOpt.get();
         this.cacheStore.putMeta(id, loaded.meta(), this.ttlPolicy.metaTtlMillis());
         this.cacheStore.putStock(id, loaded.stock(), this.ttlPolicy.stockTtlMillis());
-        return loaded.meta().toResponseDto(loaded.stock());
+        return loaded;
     }
 
     private void validatePositiveProductId(final Integer id) {

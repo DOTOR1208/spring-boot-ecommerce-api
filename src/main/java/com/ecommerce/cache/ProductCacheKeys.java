@@ -28,4 +28,15 @@ public final class ProductCacheKeys {
     public static List<String> productKeys(final Integer productId) {
         return List.of(metaKey(productId), stockKey(productId));
     }
+
+    /**
+     * Coordination identity for in-JVM SingleFlight coalescing.
+     *
+     * <p>Scoped by domain and schema version. Product detail responses are currently public and
+     * request-context agnostic; if multi-tenant or user-specific pricing is added later, the
+     * relevant discriminator must be included in this key.
+     */
+    public static String singleFlightKey(final Integer productId) {
+        return "product:" + SCHEMA_VERSION + ":" + productId;
+    }
 }

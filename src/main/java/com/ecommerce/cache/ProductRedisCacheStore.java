@@ -54,20 +54,26 @@ public class ProductRedisCacheStore {
 
     public record ProductCachePair(
             MetaCacheLookup meta,
-            Optional<Integer> stock) {
+            Optional<Integer> stock,
+            boolean redisAvailable) {
 
         public static ProductCachePair allMiss() {
-            return new ProductCachePair(MetaCacheLookup.miss(), Optional.empty());
+            return new ProductCachePair(MetaCacheLookup.miss(), Optional.empty(), true);
+        }
+
+        public static ProductCachePair redisUnavailable() {
+            return new ProductCachePair(MetaCacheLookup.miss(), Optional.empty(), false);
         }
     }
 
     /**
      * Retrieves metadata and stock for a single product in 1-RTT {@code MGET}.
-     * Fails open to an all-miss result if Cache Redis is unreachable or times out.
+     * Fails open to an all-miss result with {@code redisAvailable=false} if Cache Redis is disabled,
+     * unreachable, or times out.
      */
     public ProductCachePair getProductPair(final Integer productId) {
         if (!this.properties.isEnabled()) {
-            return ProductCachePair.allMiss();
+            return ProductCachePair.redisUnavailable();
         }
         List<String> keys = ProductCacheKeys.productKeys(productId);
         try {
@@ -77,11 +83,11 @@ public class ProductRedisCacheStore {
             }
             MetaCacheLookup metaLookup = decodeMeta(rawValues.get(0), productId);
             Optional<Integer> stockLookup = decodeStock(rawValues.get(1), productId);
-            return new ProductCachePair(metaLookup, stockLookup);
+            return new ProductCachePair(metaLookup, stockLookup, true);
         } catch (RuntimeException ex) {
             log.warn("Cache Redis MGET failed (fail-open fallback to DB) [productId={}]: {}",
                     productId, ex.getMessage());
-            return ProductCachePair.allMiss();
+            return ProductCachePair.redisUnavailable();
         }
     }
 
