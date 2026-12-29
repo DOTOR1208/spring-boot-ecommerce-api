@@ -24,6 +24,20 @@ public class ProductCacheProperties {
 
     private long singleFlightTimeoutMs = 5000L;
 
+    private boolean circuitBreakerEnabled = true;
+
+    private int circuitBreakerFailureThreshold = 5;
+
+    private long circuitBreakerOpenDurationMs = 15_000L;
+
+    private long circuitBreakerOpenJitterMs = 3_000L;
+
+    private boolean bulkheadEnabled = true;
+
+    private int bulkheadMaxConcurrentLoads = 10;
+
+    private long bulkheadAcquireTimeoutMs = 200L;
+
     public long metaTtlMillis() {
         return Math.max(1L, this.metaTtlSeconds) * 1000L;
     }

@@ -4,7 +4,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
@@ -22,6 +24,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.BaseException;
+import com.ecommerce.exception.BulkheadFullException;
 import com.ecommerce.exception.ResourceNotFoundException;
 import com.ecommerce.exception.SingleFlightTimeoutException;
 import com.ecommerce.exception.UserAlreadyExistException;
@@ -206,6 +209,17 @@ public class GlobalExceptionHandler {
     public ErrorResponse handleSingleFlightTimeout(final SingleFlightTimeoutException exception) {
         log.warn("Cache singleflight wait timeout: {}", exception.getMessage());
         return ErrorResponse.of(ErrorCode.SERVICE_UNAVAILABLE, "cache", exception.getMessage());
+    }
+
+    /**
+     * Handles catalog DB bulkhead saturation with 503 Service Unavailable and Retry-After header
+     */
+    @ExceptionHandler(BulkheadFullException.class)
+    public ResponseEntity<ErrorResponse> handleBulkheadFull(final BulkheadFullException exception) {
+        log.warn("Catalog DB bulkhead saturated: {}", exception.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(exception.getRetryAfterSeconds()))
+                .body(ErrorResponse.of(ErrorCode.SERVICE_UNAVAILABLE, "cache", exception.getMessage()));
     }
 
     /**

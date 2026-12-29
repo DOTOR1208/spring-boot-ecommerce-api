@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,6 +38,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.ecommerce.dto.request.AdjustStockRequest;
 import com.ecommerce.dto.request.ProductRequestDto;
 import com.ecommerce.dto.response.ProductResponseDto;
+import com.ecommerce.exception.BulkheadFullException;
 import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.exception.SingleFlightTimeoutException;
 import com.ecommerce.handler.GlobalExceptionHandler;
@@ -146,6 +148,22 @@ class ProductControllerTest {
 
         mockMvc.perform(get("/api/products/1"))
                 .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.operationType").value("FAILURE"))
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.domain").value("cache"));
+
+        verify(productService).getProductById(1);
+    }
+
+    @Test
+    @DisplayName("GET /api/products/{id} - When Catalog DB Bulkhead is saturated, returns 503 with Retry-After header")
+    void getProductById_BulkheadFull_Returns503WithRetryAfter() throws Exception {
+        when(productService.getProductById(1))
+                .thenThrow(new BulkheadFullException("Catalog service is under heavy load, please retry shortly", 1));
+
+        mockMvc.perform(get("/api/products/1"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "1"))
                 .andExpect(jsonPath("$.operationType").value("FAILURE"))
                 .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
                 .andExpect(jsonPath("$.domain").value("cache"));
