@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 import com.ecommerce.cache.CacheTtlPolicy;
 import com.ecommerce.cache.CacheValueEnvelope;
+import com.ecommerce.cache.CatalogDbBulkhead;
 import com.ecommerce.cache.ProductCacheKeys;
 import com.ecommerce.cache.ProductCacheProperties;
 import com.ecommerce.cache.ProductMetaCacheDto;
@@ -49,15 +50,40 @@ public class ProductCacheServiceImpl implements ProductCacheService {
     private final ProductReadStore productReadStore;
     private final CacheTtlPolicy ttlPolicy;
     private final SingleFlightGroup<LoadedProduct> singleFlightGroup;
+    private final CatalogDbBulkhead dbBulkhead;
 
     @Autowired
     public ProductCacheServiceImpl(
             final ProductRedisCacheStore cacheStore,
             final ProductReadStore productReadStore,
             final CacheTtlPolicy ttlPolicy,
+            final ProductCacheProperties properties,
+            final CatalogDbBulkhead dbBulkhead) {
+        this(cacheStore, productReadStore, ttlPolicy,
+                new SingleFlightGroup<>(properties.getSingleFlightTimeoutMs()), dbBulkhead);
+    }
+
+    public ProductCacheServiceImpl(
+            final ProductRedisCacheStore cacheStore,
+            final ProductReadStore productReadStore,
+            final CacheTtlPolicy ttlPolicy,
             final ProductCacheProperties properties) {
         this(cacheStore, productReadStore, ttlPolicy,
-                new SingleFlightGroup<>(properties.getSingleFlightTimeoutMs()));
+                new SingleFlightGroup<>(properties.getSingleFlightTimeoutMs()),
+                new CatalogDbBulkhead(properties));
+    }
+
+    public ProductCacheServiceImpl(
+            final ProductRedisCacheStore cacheStore,
+            final ProductReadStore productReadStore,
+            final CacheTtlPolicy ttlPolicy,
+            final SingleFlightGroup<LoadedProduct> singleFlightGroup,
+            final CatalogDbBulkhead dbBulkhead) {
+        this.cacheStore = cacheStore;
+        this.productReadStore = productReadStore;
+        this.ttlPolicy = ttlPolicy;
+        this.singleFlightGroup = singleFlightGroup;
+        this.dbBulkhead = dbBulkhead;
     }
 
     public ProductCacheServiceImpl(
@@ -65,10 +91,8 @@ public class ProductCacheServiceImpl implements ProductCacheService {
             final ProductReadStore productReadStore,
             final CacheTtlPolicy ttlPolicy,
             final SingleFlightGroup<LoadedProduct> singleFlightGroup) {
-        this.cacheStore = cacheStore;
-        this.productReadStore = productReadStore;
-        this.ttlPolicy = ttlPolicy;
-        this.singleFlightGroup = singleFlightGroup;
+        this(cacheStore, productReadStore, ttlPolicy, singleFlightGroup,
+                new CatalogDbBulkhead(new ProductCacheProperties()));
     }
 
     @Override
@@ -144,9 +168,9 @@ public class ProductCacheServiceImpl implements ProductCacheService {
 
     private LoadedProduct resolveMissAsLeader(final Integer id, final boolean canUseRedis) {
         if (!canUseRedis) {
-            // Initial MGET already encountered Redis unavailability/timeout: skip double-check and
-            // Redis writes to avoid compounding Redis timeouts past the follower wait budget.
-            return this.productReadStore.findProductWithStockById(id)
+            // Initial MGET already encountered Redis unavailability/timeout (or CB OPEN): skip
+            // double-check and Redis writes while still protecting MySQL via CatalogDbBulkhead.
+            return this.dbBulkhead.execute(() -> this.productReadStore.findProductWithStockById(id))
                     .orElseThrow(() -> productNotFound(id));
         }
 
@@ -154,7 +178,7 @@ public class ProductCacheServiceImpl implements ProductCacheService {
         // populated cache and exited inFlight right before this caller registered.
         ProductCachePair pair = this.cacheStore.getProductPair(id);
         if (!pair.redisAvailable()) {
-            return this.productReadStore.findProductWithStockById(id)
+            return this.dbBulkhead.execute(() -> this.productReadStore.findProductWithStockById(id))
                     .orElseThrow(() -> productNotFound(id));
         }
 
@@ -175,7 +199,7 @@ public class ProductCacheServiceImpl implements ProductCacheService {
     }
 
     private LoadedProduct loadStockOnly(final Integer id, final ProductMetaCacheDto cachedMeta) {
-        Optional<Integer> stockOpt = this.productReadStore.findStockIfProductExists(id);
+        Optional<Integer> stockOpt = this.dbBulkhead.execute(() -> this.productReadStore.findStockIfProductExists(id));
         if (stockOpt.isEmpty()) {
             log.info("Self-healing stale product metadata cache for deleted product ID {}", id);
             this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
@@ -187,7 +211,8 @@ public class ProductCacheServiceImpl implements ProductCacheService {
     }
 
     private LoadedProduct loadMetaOnly(final Integer id, final int cachedStock) {
-        Optional<ProductMetaCacheDto> metaOpt = this.productReadStore.findProductMetaById(id);
+        Optional<ProductMetaCacheDto> metaOpt = this.dbBulkhead.execute(
+                () -> this.productReadStore.findProductMetaById(id));
         if (metaOpt.isEmpty()) {
             this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
             this.cacheStore.evictAll(List.of(ProductCacheKeys.stockKey(id)));
@@ -199,7 +224,8 @@ public class ProductCacheServiceImpl implements ProductCacheService {
     }
 
     private LoadedProduct loadFullProduct(final Integer id) {
-        Optional<LoadedProduct> loadedOpt = this.productReadStore.findProductWithStockById(id);
+        Optional<LoadedProduct> loadedOpt = this.dbBulkhead.execute(
+                () -> this.productReadStore.findProductWithStockById(id));
         if (loadedOpt.isEmpty()) {
             this.cacheStore.putNegativeMeta(id, this.ttlPolicy.negativeTtlMillis());
             throw productNotFound(id);

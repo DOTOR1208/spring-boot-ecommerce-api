@@ -5,10 +5,12 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import com.ecommerce.cache.CacheCircuitBreaker.Permission;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -16,7 +18,10 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Low-level Fail-Open Redis store for product cache entries on {@code ecommerce-redis-cache}.
- * Uses typed JSON serialization via {@link ObjectMapper} (without polymorphic {@code @class} metadata).
+ *
+ * <p>Uses typed JSON serialization via {@link ObjectMapper} (without polymorphic {@code @class} metadata)
+ * and guards every Redis transport command with the shared {@link CacheCircuitBreaker}. JSON
+ * serialization/deserialization runs strictly outside the breaker's transport-failure boundary.
  */
 @Slf4j
 @Component
@@ -25,14 +30,25 @@ public class ProductRedisCacheStore {
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final ProductCacheProperties properties;
+    private final CacheCircuitBreaker circuitBreaker;
 
+    @Autowired
     public ProductRedisCacheStore(
             @Qualifier("stringRedisTemplate") final StringRedisTemplate redisTemplate,
             final ObjectMapper objectMapper,
-            final ProductCacheProperties properties) {
+            final ProductCacheProperties properties,
+            final CacheCircuitBreaker circuitBreaker) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.circuitBreaker = circuitBreaker;
+    }
+
+    public ProductRedisCacheStore(
+            final StringRedisTemplate redisTemplate,
+            final ObjectMapper objectMapper,
+            final ProductCacheProperties properties) {
+        this(redisTemplate, objectMapper, properties, new CacheCircuitBreaker(properties));
     }
 
     public record MetaCacheLookup(
@@ -68,98 +84,159 @@ public class ProductRedisCacheStore {
 
     /**
      * Retrieves metadata and stock for a single product in 1-RTT {@code MGET}.
-     * Fails open to an all-miss result with {@code redisAvailable=false} if Cache Redis is disabled,
-     * unreachable, or times out.
+     * Short-circuits in 0ms when the shared {@link CacheCircuitBreaker} is OPEN, and fails open
+     * with {@code redisAvailable=false} if Cache Redis is disabled, unreachable, or times out.
      */
     public ProductCachePair getProductPair(final Integer productId) {
         if (!this.properties.isEnabled()) {
             return ProductCachePair.redisUnavailable();
         }
+        Permission permission = this.circuitBreaker.tryAcquirePermission();
+        if (permission == Permission.REJECT) {
+            return ProductCachePair.redisUnavailable();
+        }
+
         List<String> keys = ProductCacheKeys.productKeys(productId);
+        List<String> rawValues;
+        boolean settled = false;
         try {
-            List<String> rawValues = this.redisTemplate.opsForValue().multiGet(keys);
-            if (rawValues == null || rawValues.size() < 2) {
-                return ProductCachePair.allMiss();
-            }
-            MetaCacheLookup metaLookup = decodeMeta(rawValues.get(0), productId);
-            Optional<Integer> stockLookup = decodeStock(rawValues.get(1), productId);
-            return new ProductCachePair(metaLookup, stockLookup, true);
+            rawValues = this.redisTemplate.opsForValue().multiGet(keys);
+            // Record Redis transport success BEFORE payload decoding so corrupted JSON never trips CB
+            this.circuitBreaker.recordSuccess(permission);
+            settled = true;
         } catch (RuntimeException ex) {
+            settleFailure(permission, ex);
+            settled = true;
             log.warn("Cache Redis MGET failed (fail-open fallback to DB) [productId={}]: {}",
                     productId, ex.getMessage());
             return ProductCachePair.redisUnavailable();
+        } finally {
+            if (!settled) {
+                this.circuitBreaker.releaseProbe(permission);
+            }
         }
+
+        if (rawValues == null || rawValues.size() < 2) {
+            return ProductCachePair.allMiss();
+        }
+        MetaCacheLookup metaLookup = decodeMeta(rawValues.get(0), productId);
+        Optional<Integer> stockLookup = decodeStock(rawValues.get(1), productId);
+        return new ProductCachePair(metaLookup, stockLookup, true);
     }
 
     public void putMeta(final Integer productId, final ProductMetaCacheDto meta, final long ttlMillis) {
         if (!this.properties.isEnabled() || meta == null) {
             return;
         }
+        // Serialize strictly BEFORE acquiring CB permission so JsonProcessingException never touches CB
+        String encoded;
         try {
-            String json = this.objectMapper.writeValueAsString(meta);
-            this.redisTemplate.opsForValue().set(
-                    ProductCacheKeys.metaKey(productId),
-                    CacheValueEnvelope.encodeValue(json),
-                    Duration.ofMillis(ttlMillis)
-            );
+            encoded = CacheValueEnvelope.encodeValue(this.objectMapper.writeValueAsString(meta));
         } catch (JsonProcessingException ex) {
             log.warn("Failed to serialize product metadata for cache (fail-open) [productId={}]: {}",
                     productId, ex.getMessage());
-        } catch (RuntimeException ex) {
-            log.warn("Cache Redis PUT meta failed (fail-open) [productId={}]: {}",
-                    productId, ex.getMessage());
+            return;
         }
+        executeRedisWrite(
+                () -> this.redisTemplate.opsForValue().set(
+                        ProductCacheKeys.metaKey(productId),
+                        encoded,
+                        Duration.ofMillis(ttlMillis)),
+                "PUT meta [productId=" + productId + "]"
+        );
     }
 
     public void putNegativeMeta(final Integer productId, final long ttlMillis) {
         if (!this.properties.isEnabled()) {
             return;
         }
-        try {
-            this.redisTemplate.opsForValue().set(
-                    ProductCacheKeys.metaKey(productId),
-                    CacheValueEnvelope.NEGATIVE_SENTINEL,
-                    Duration.ofMillis(ttlMillis)
-            );
-        } catch (RuntimeException ex) {
-            log.warn("Cache Redis PUT negative sentinel failed (fail-open) [productId={}]: {}",
-                    productId, ex.getMessage());
-        }
+        executeRedisWrite(
+                () -> this.redisTemplate.opsForValue().set(
+                        ProductCacheKeys.metaKey(productId),
+                        CacheValueEnvelope.NEGATIVE_SENTINEL,
+                        Duration.ofMillis(ttlMillis)),
+                "PUT negative sentinel [productId=" + productId + "]"
+        );
     }
 
     public void putStock(final Integer productId, final int stock, final long ttlMillis) {
         if (!this.properties.isEnabled()) {
             return;
         }
-        try {
-            this.redisTemplate.opsForValue().set(
-                    ProductCacheKeys.stockKey(productId),
-                    CacheValueEnvelope.encodeStock(stock),
-                    Duration.ofMillis(ttlMillis)
-            );
-        } catch (RuntimeException ex) {
-            log.warn("Cache Redis PUT stock failed (fail-open) [productId={}]: {}",
-                    productId, ex.getMessage());
-        }
+        executeRedisWrite(
+                () -> this.redisTemplate.opsForValue().set(
+                        ProductCacheKeys.stockKey(productId),
+                        CacheValueEnvelope.encodeStock(stock),
+                        Duration.ofMillis(ttlMillis)),
+                "PUT stock [productId=" + productId + "]"
+        );
     }
 
     // TODO [Tech Debt - Redis Cluster]: switch multi-product UNLINK to slot-grouped or
     // pipelined per-key UNLINK when migrating from standalone Redis to Redis Cluster (TD-010).
-    public void evictAll(final Collection<String> keys) {
-        if (!this.properties.isEnabled() || keys == null || keys.isEmpty()) {
-            return;
+    public CacheEvictionResult evictAll(final Collection<String> keys) {
+        if (!this.properties.isEnabled()) {
+            return CacheEvictionResult.SKIPPED_DISABLED;
+        }
+        if (keys == null || keys.isEmpty()) {
+            return CacheEvictionResult.EVICTED;
         }
         List<String> distinctKeys = keys.stream()
                 .filter(k -> k != null && !k.isBlank())
                 .distinct()
                 .toList();
         if (distinctKeys.isEmpty()) {
-            return;
+            return CacheEvictionResult.EVICTED;
         }
+
+        Permission permission = this.circuitBreaker.tryAcquirePermission();
+        if (permission == Permission.REJECT) {
+            return CacheEvictionResult.SKIPPED_CIRCUIT_BREAKER;
+        }
+        boolean settled = false;
         try {
             this.redisTemplate.unlink(distinctKeys);
+            this.circuitBreaker.recordSuccess(permission);
+            settled = true;
+            return CacheEvictionResult.EVICTED;
         } catch (RuntimeException ex) {
+            settleFailure(permission, ex);
+            settled = true;
             log.warn("Cache Redis UNLINK failed (fail-open) [keys={}]: {}", distinctKeys, ex.getMessage());
+            return CacheEvictionResult.ERROR;
+        } finally {
+            if (!settled) {
+                this.circuitBreaker.releaseProbe(permission);
+            }
+        }
+    }
+
+    private void executeRedisWrite(final Runnable redisCommand, final String description) {
+        Permission permission = this.circuitBreaker.tryAcquirePermission();
+        if (permission == Permission.REJECT) {
+            return;
+        }
+        boolean settled = false;
+        try {
+            redisCommand.run();
+            this.circuitBreaker.recordSuccess(permission);
+            settled = true;
+        } catch (RuntimeException ex) {
+            settleFailure(permission, ex);
+            settled = true;
+            log.warn("Cache Redis {} failed (fail-open): {}", description, ex.getMessage());
+        } finally {
+            if (!settled) {
+                this.circuitBreaker.releaseProbe(permission);
+            }
+        }
+    }
+
+    private void settleFailure(final Permission permission, final RuntimeException ex) {
+        if (CacheCircuitBreaker.isTransportFailure(ex)) {
+            this.circuitBreaker.recordFailure(permission);
+        } else {
+            this.circuitBreaker.releaseProbe(permission);
         }
     }
 
