@@ -29,6 +29,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.ecommerce.cache.CacheTtlPolicy;
+import com.ecommerce.cache.CatalogDbBulkhead;
 import com.ecommerce.cache.ProductCacheKeys;
 import com.ecommerce.cache.ProductCacheProperties;
 import com.ecommerce.cache.ProductMetaCacheDto;
@@ -38,6 +39,7 @@ import com.ecommerce.cache.ProductRedisCacheStore.ProductCachePair;
 import com.ecommerce.cache.SingleFlightGroup;
 import com.ecommerce.dto.response.ProductResponseDto;
 import com.ecommerce.exception.BadRequestException;
+import com.ecommerce.exception.BulkheadFullException;
 import com.ecommerce.exception.ProductNotFoundException;
 import com.ecommerce.service.impl.ProductCacheServiceImpl;
 import com.ecommerce.service.impl.ProductReadStore;
@@ -283,5 +285,58 @@ class ProductCacheServiceImplTest {
 
         service.markProductDeleted(5);
         verify(cacheStore).putNegativeMeta(5, 30_000L);
+    }
+
+    @Test
+    @DisplayName("R2b: SingleFlight followers do NOT consume Bulkhead permits; 1-permit bulkhead still serves coalesced hot product")
+    void getProductById_SingleFlightFollowersDoNotConsumeBulkheadPermits() throws Exception {
+        CountDownLatch followerJoined = new CountDownLatch(1);
+        CountDownLatch leaderInDb = new CountDownLatch(1);
+        CountDownLatch releaseLeader = new CountDownLatch(1);
+
+        CatalogDbBulkhead singlePermitBulkhead = new CatalogDbBulkhead(true, 1, 50L);
+        ProductCacheServiceImpl boundedService = new ProductCacheServiceImpl(
+                this.cacheStore,
+                this.productReadStore,
+                this.ttlPolicy,
+                new SingleFlightGroup<>(5000L, followerJoined::countDown),
+                singlePermitBulkhead
+        );
+
+        when(cacheStore.getProductPair(1)).thenReturn(ProductCachePair.allMiss());
+        when(productReadStore.findProductWithStockById(1)).thenAnswer(inv -> {
+            leaderInDb.countDown();
+            assertTrue(releaseLeader.await(5, TimeUnit.SECONDS));
+            return Optional.of(new ProductReadStore.LoadedProduct(sampleMeta, 15));
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<ProductResponseDto> leader = pool.submit(() -> boundedService.getProductById(1));
+            assertTrue(leaderInDb.await(5, TimeUnit.SECONDS));
+            assertEquals(1, singlePermitBulkhead.getInFlightCount());
+
+            // Follower joins product:v1:1 -> MUST NOT touch the saturated 1-permit bulkhead
+            Future<ProductResponseDto> follower = pool.submit(() -> boundedService.getProductById(1));
+            assertTrue(followerJoined.await(5, TimeUnit.SECONDS));
+
+            // Meanwhile, a DIFFERENT product ID (2) hits the saturated 1-permit bulkhead and fails fast with 503
+            when(cacheStore.getProductPair(2)).thenReturn(ProductCachePair.allMiss());
+            assertThrows(BulkheadFullException.class, () -> boundedService.getProductById(2));
+            verify(productReadStore, never()).findProductWithStockById(2);
+
+            // Cache HIT on product 3 still works with 0 bulkhead permits even while bulkhead is 100% full
+            ProductMetaCacheDto meta3 = new ProductMetaCacheDto(3, "Cached", null, 1003, null, null, 50.0);
+            when(cacheStore.getProductPair(3))
+                    .thenReturn(new ProductCachePair(MetaCacheLookup.hit(meta3), Optional.of(4), true));
+            assertEquals(4, boundedService.getProductById(3).getStock());
+
+            releaseLeader.countDown();
+            assertEquals(15, leader.get(5, TimeUnit.SECONDS).getStock());
+            assertEquals(15, follower.get(5, TimeUnit.SECONDS).getStock());
+            assertEquals(0, singlePermitBulkhead.getInFlightCount());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }
