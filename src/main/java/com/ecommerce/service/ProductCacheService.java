@@ -2,6 +2,7 @@ package com.ecommerce.service;
 
 import java.util.Collection;
 
+import com.ecommerce.cache.CacheEvictionResult;
 import com.ecommerce.dto.response.ProductResponseDto;
 
 /**
@@ -20,4 +21,8 @@ public interface ProductCacheService {
     void evictProductStocks(Collection<Integer> productIds);
 
     void markProductDeleted(Integer productId);
+
+    CacheEvictionResult evictProductByAdmin(Integer productId);
+
+    int getSingleFlightInFlightCount();
 }

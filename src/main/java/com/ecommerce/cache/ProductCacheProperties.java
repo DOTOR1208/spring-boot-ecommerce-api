@@ -38,6 +38,14 @@ public class ProductCacheProperties {
 
     private long bulkheadAcquireTimeoutMs = 200L;
 
+    private boolean rateLimitEnabled = true;
+
+    private long rateLimitMaxRequests = 200L;
+
+    private long rateLimitWindowSeconds = 60L;
+
+    private boolean rateLimitTrustProxyHeaders = false;
+
     public long metaTtlMillis() {
         return Math.max(1L, this.metaTtlSeconds) * 1000L;
     }

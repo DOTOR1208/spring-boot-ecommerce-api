@@ -2,6 +2,7 @@ package com.ecommerce.security;
 
 import java.util.List;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -28,6 +29,10 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import com.ecommerce.cache.ProductCacheProperties;
+import com.ecommerce.cache.PublicProductRateLimiter;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity(prePostEnabled = true)
@@ -44,6 +49,9 @@ public class SecurityConfiguration {
     private final UserDetailsService userDetailsService;
     private final CustomAccessDeniedHandler accessDeniedHandler;
     private final CustomAuthenticationEntryPoint authenticationEntryPoint;
+    private final ObjectProvider<PublicProductRateLimiter> publicProductRateLimiterProvider;
+    private final ObjectProvider<ProductCacheProperties> productCachePropertiesProvider;
+    private final ObjectProvider<ObjectMapper> objectMapperProvider;
 
     @Value("${app.cors.allowed-origins}")
     private List<String> allowedOrigins;
@@ -53,11 +61,17 @@ public class SecurityConfiguration {
             final JwtAuthenticationFilter jwtRequestFilter,
             final UserDetailsService userDetailsService,
             final CustomAccessDeniedHandler accessDeniedHandler,
-            final CustomAuthenticationEntryPoint authenticationEntryPoint) {
+            final CustomAuthenticationEntryPoint authenticationEntryPoint,
+            final ObjectProvider<PublicProductRateLimiter> publicProductRateLimiterProvider,
+            final ObjectProvider<ProductCacheProperties> productCachePropertiesProvider,
+            final ObjectProvider<ObjectMapper> objectMapperProvider) {
         this.jwtRequestFilter = jwtRequestFilter;
         this.userDetailsService = userDetailsService;
         this.accessDeniedHandler = accessDeniedHandler;
         this.authenticationEntryPoint = authenticationEntryPoint;
+        this.publicProductRateLimiterProvider = publicProductRateLimiterProvider;
+        this.productCachePropertiesProvider = productCachePropertiesProvider;
+        this.objectMapperProvider = objectMapperProvider;
     }
 
     @Bean
@@ -118,11 +132,22 @@ public class SecurityConfiguration {
         )
         .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .authenticationProvider(authenticationProvider())
-        .addFilterBefore(this.jwtRequestFilter, UsernamePasswordAuthenticationFilter.class)
         .exceptionHandling(handler -> handler
                 .accessDeniedHandler(this.accessDeniedHandler)
                 .authenticationEntryPoint(this.authenticationEntryPoint)
         );
+
+        PublicProductRateLimiter rateLimiter = this.publicProductRateLimiterProvider.getIfAvailable();
+        if (rateLimiter != null) {
+            PublicProductRateLimitFilter rateLimitFilter = new PublicProductRateLimitFilter(
+                    rateLimiter,
+                    this.productCachePropertiesProvider.getIfAvailable(ProductCacheProperties::new),
+                    this.objectMapperProvider.getIfAvailable(() -> new ObjectMapper().findAndRegisterModules())
+            );
+            // Registered before JwtAuthenticationFilter via Spring Security's ordered anchor
+            http.addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
+        }
+        http.addFilterBefore(this.jwtRequestFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }

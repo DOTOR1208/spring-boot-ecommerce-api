@@ -39,4 +39,11 @@ public final class ProductCacheKeys {
     public static String singleFlightKey(final Integer productId) {
         return "product:" + SCHEMA_VERSION + ":" + productId;
     }
+
+    /**
+     * Fixed-window rate-limit counter key for public product catalog requests.
+     */
+    public static String rateLimitKey(final String clientKey) {
+        return "ratelimit:product:" + SCHEMA_VERSION + ":" + clientKey;
+    }
 }
