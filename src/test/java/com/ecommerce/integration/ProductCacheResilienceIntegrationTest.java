@@ -44,6 +44,8 @@ import com.ecommerce.cache.CatalogDbBulkhead;
 import com.ecommerce.cache.ProductCacheKeys;
 import com.ecommerce.cache.ProductCacheProperties;
 import com.ecommerce.cache.ProductRedisCacheStore;
+import com.ecommerce.cache.PublicProductRateLimiter;
+import com.ecommerce.cache.PublicProductRateLimiter.RateLimitDecision;
 import com.ecommerce.cache.SingleFlightGroup;
 import com.ecommerce.dto.request.CartRequestDto;
 import com.ecommerce.dto.request.ProductRequestDto;
@@ -54,7 +56,9 @@ import com.ecommerce.service.impl.ProductCacheServiceImpl;
 import com.ecommerce.service.impl.ProductReadStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
-@DisplayName("Phase 2A Cache Resilience Integration Tests (Circuit Breaker & Bulkhead on MySQL 8 + Dual Redis 7)")
+import io.micrometer.core.instrument.MeterRegistry;
+
+@DisplayName("Phase 2 Cache Resilience Integration Tests (Circuit Breaker, Bulkhead, Rate Limit, Metrics, Admin API)")
 class ProductCacheResilienceIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
@@ -66,6 +70,15 @@ class ProductCacheResilienceIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private CacheTtlPolicy cacheTtlPolicy;
+
+    @Autowired
+    private PublicProductRateLimiter publicProductRateLimiter;
+
+    @Autowired
+    private CacheCircuitBreaker liveCacheCircuitBreaker;
+
+    @Autowired
+    private MeterRegistry meterRegistry;
 
     @Test
     @DisplayName("R1/R3: CircuitBreaker trips after transport failures, short-circuits 0ms to real MySQL, and recovers via HALF_OPEN probe")
@@ -239,6 +252,140 @@ class ProductCacheResilienceIntegrationTest extends BaseIntegrationTest {
         } finally {
             holderPool.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("R5: Redis Lua fixed-window rate limiter enforces limit, self-heals persistent TTL, and keeps CircuitBreaker CLOSED")
+    void r5_redisLuaRateLimiter_EnforcesWindowAndSelfHealsTtl() {
+        String clientKey = "r5-client-" + System.nanoTime();
+        String redisKey = ProductCacheKeys.rateLimitKey(clientKey);
+        cacheRedisTemplate.delete(redisKey);
+
+        double rejectedBefore = meterRegistry.get("cache.product.rate_limit.rejected.total").counter().count();
+
+        for (int i = 1; i <= 5; i++) {
+            RateLimitDecision d = publicProductRateLimiter.evaluate(clientKey, 5L, 60L);
+            assertThat(d.allowed()).isTrue();
+            assertThat(d.failOpen()).isFalse();
+            assertThat(d.limit()).isEqualTo(5L);
+            assertThat(d.remaining()).isEqualTo(5L - i);
+        }
+
+        RateLimitDecision sixth = publicProductRateLimiter.evaluate(clientKey, 5L, 60L);
+        assertThat(sixth.allowed()).isFalse();
+        assertThat(sixth.remaining()).isZero();
+        assertThat(sixth.retryAfterSeconds()).isBetween(1L, 60L);
+
+        Long pttl = cacheRedisTemplate.getExpire(redisKey, TimeUnit.MILLISECONDS);
+        assertThat(pttl).isNotNull().isGreaterThan(0L);
+
+        // Simulate an immortal key (PTTL == -1) and confirm Lua script self-heals TTL atomically
+        cacheRedisTemplate.persist(redisKey);
+        assertThat(cacheRedisTemplate.getExpire(redisKey, TimeUnit.MILLISECONDS)).isEqualTo(-1L);
+
+        RateLimitDecision seventh = publicProductRateLimiter.evaluate(clientKey, 5L, 60L);
+        assertThat(seventh.allowed()).isFalse();
+        assertThat(cacheRedisTemplate.getExpire(redisKey, TimeUnit.MILLISECONDS)).isGreaterThan(0L);
+
+        assertThat(liveCacheCircuitBreaker.getState()).isEqualTo(State.CLOSED);
+        assertThat(meterRegistry.get("cache.product.rate_limit.rejected.total").counter().count())
+                .isEqualTo(rejectedBefore + 2.0);
+        cacheRedisTemplate.delete(redisKey);
+    }
+
+    @Test
+    @DisplayName("R6/R7: Micrometer metrics, Admin RBAC eviction (200 & 503 when CB OPEN), and status endpoint end-to-end")
+    void r6_r7_metricsAndAdminCacheEndpoints_EndToEnd() {
+        String adminToken = createAdminAndGetToken("admin_resilience_r7");
+        String userToken = createUserAndGetToken("user_resilience_r7");
+        Integer productId = createProductViaApi(adminToken, "Metrics Admin Item", 96005, 12, 88.0);
+        cacheRedisTemplate.delete(ProductCacheKeys.productKeys(productId));
+
+        double missBefore = counterValue("cache.product.requests.total", "outcome", "miss");
+        double hitBefore = counterValue("cache.product.requests.total", "outcome", "hit");
+        double negHitBefore = counterValue("cache.product.requests.total", "outcome", "negative_hit");
+        double adminEvictSuccessBefore = counterValue("cache.product.eviction.total", "source", "admin", "outcome", "success");
+
+        // 1. Cold GET -> miss; 2nd GET -> hit (also verifies X-RateLimit-* headers attached by filter!)
+        ResponseEntity<JsonNode> coldRes = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(coldRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(coldRes.getHeaders().getFirst("X-RateLimit-Limit")).isEqualTo("200");
+
+        ResponseEntity<JsonNode> warmRes = restTemplate.getForEntity("/api/products/" + productId, JsonNode.class);
+        assertThat(warmRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // Nonexistent ID -> 1st miss (writes N:), 2nd negative_hit
+        int ghostId = 999_888_777;
+        cacheRedisTemplate.delete(ProductCacheKeys.productKeys(ghostId));
+        assertThat(restTemplate.getForEntity("/api/products/" + ghostId, JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(restTemplate.getForEntity("/api/products/" + ghostId, JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+
+        assertThat(counterValue("cache.product.requests.total", "outcome", "miss")).isEqualTo(missBefore + 2.0);
+        assertThat(counterValue("cache.product.requests.total", "outcome", "hit")).isEqualTo(hitBefore + 1.0);
+        assertThat(counterValue("cache.product.requests.total", "outcome", "negative_hit")).isEqualTo(negHitBefore + 1.0);
+        assertThat(meterRegistry.get("cache.product.circuit_breaker.state").gauge().value()).isEqualTo(0.0);
+        assertThat(meterRegistry.get("cache.product.bulkhead.in_flight").gauge().value()).isEqualTo(0.0);
+
+        // 2. USER calling admin evict -> 403 Forbidden; keys remain intact
+        ResponseEntity<JsonNode> userEvictRes = restTemplate.postForEntity(
+                "/api/admin/cache/products/" + productId + "/evict",
+                new HttpEntity<>(createAuthHeaders(userToken)),
+                JsonNode.class
+        );
+        assertThat(userEvictRes.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(cacheRedisTemplate.hasKey(ProductCacheKeys.metaKey(productId))).isTrue();
+
+        // 3. ADMIN calling evict -> 200 OK and keys removed from Redis
+        ResponseEntity<JsonNode> adminEvictRes = restTemplate.postForEntity(
+                "/api/admin/cache/products/" + productId + "/evict",
+                new HttpEntity<>(createAuthHeaders(adminToken)),
+                JsonNode.class
+        );
+        assertThat(adminEvictRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(adminEvictRes.getBody().get("data").get("status").asText()).isEqualTo("EVICTED");
+        assertThat(cacheRedisTemplate.hasKey(ProductCacheKeys.metaKey(productId))).isFalse();
+        assertThat(cacheRedisTemplate.hasKey(ProductCacheKeys.stockKey(productId))).isFalse();
+        assertThat(counterValue("cache.product.eviction.total", "source", "admin", "outcome", "success"))
+                .isEqualTo(adminEvictSuccessBefore + 1.0);
+
+        // 4. ADMIN status endpoint returns healthy operational snapshot
+        ResponseEntity<JsonNode> statusRes = restTemplate.exchange(
+                "/api/admin/cache/products/status",
+                org.springframework.http.HttpMethod.GET,
+                new HttpEntity<>(createAuthHeaders(adminToken)),
+                JsonNode.class
+        );
+        assertThat(statusRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(statusRes.getBody().get("data").get("circuitBreakerState").asText()).isEqualTo("CLOSED");
+        assertThat(statusRes.getBody().get("data").get("bulkheadMaxPermits").asInt()).isEqualTo(10);
+        assertThat(statusRes.getBody().get("data").get("cacheEnabled").asBoolean()).isTrue();
+        assertThat(statusRes.getBody().get("data").get("rateLimitEnabled").asBoolean()).isTrue();
+
+        // 5. When CircuitBreaker is OPEN, ADMIN evict MUST return 503 (never fake 200)
+        try {
+            for (int i = 0; i < 5; i++) {
+                liveCacheCircuitBreaker.recordFailure(CacheCircuitBreaker.Permission.ALLOW);
+            }
+            assertThat(liveCacheCircuitBreaker.getState()).isEqualTo(State.OPEN);
+            assertThat(meterRegistry.get("cache.product.circuit_breaker.state").gauge().value()).isEqualTo(1.0);
+
+            ResponseEntity<JsonNode> openEvictRes = restTemplate.postForEntity(
+                    "/api/admin/cache/products/" + productId + "/evict",
+                    new HttpEntity<>(createAuthHeaders(adminToken)),
+                    JsonNode.class
+            );
+            assertThat(openEvictRes.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(openEvictRes.getBody().get("code").asText()).isEqualTo("SERVICE_UNAVAILABLE");
+        } finally {
+            liveCacheCircuitBreaker.reset();
+        }
+    }
+
+    private double counterValue(final String meterName, final String... tags) {
+        var counter = meterRegistry.find(meterName).tags(tags).counter();
+        return counter != null ? counter.count() : 0.0;
     }
 
     private Integer createProductViaApi(
