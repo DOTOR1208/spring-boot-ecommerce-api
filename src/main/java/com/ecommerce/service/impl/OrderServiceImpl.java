@@ -1,5 +1,6 @@
 package com.ecommerce.service.impl;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
@@ -9,6 +10,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.ecommerce.dto.response.OrderDetailResponseDto;
 import com.ecommerce.dto.response.OrderResponseDto;
+import com.ecommerce.eda.EdaRoutingKeys;
+import com.ecommerce.eda.OrderCompletedPayload;
 import com.ecommerce.exception.BadRequestException;
 import com.ecommerce.exception.CartNotFoundException;
 import com.ecommerce.exception.OrderNotFoundException;
@@ -26,6 +29,7 @@ import com.ecommerce.repository.CartRepository;
 import com.ecommerce.repository.InventoryRepository;
 import com.ecommerce.repository.OrderRepository;
 import com.ecommerce.repository.ProductRepository;
+import com.ecommerce.service.DomainOutboxService;
 import com.ecommerce.service.OrderService;
 import com.ecommerce.service.ProductCacheService;
 import com.ecommerce.utils.TransactionUtils;
@@ -45,6 +49,7 @@ public class OrderServiceImpl implements OrderService {
     private final InventoryRepository inventoryRepository;
     private final OrderMapper orderMapper;
     private final ProductCacheService productCacheService;
+    private final DomainOutboxService domainOutboxService;
 
     @Override
     @Transactional
@@ -114,10 +119,43 @@ public class OrderServiceImpl implements OrderService {
         this.cartItemRepository.deleteByCart(cart);
         this.cartItemRepository.flush();
 
+        enqueueOrderCompletedEvent(savedOrder, user, orderItems);
         evictProductCaches(orderItems);
 
         log.info("Checkout completed successfully for user '{}'. Order ID: {}", user.getUserName(), savedOrder.getId());
         return this.orderMapper.toSummaryDTO(savedOrder);
+    }
+
+    private void enqueueOrderCompletedEvent(
+            final Orders savedOrder,
+            final User user,
+            final List<OrderItem> orderItems) {
+        if (this.domainOutboxService == null || savedOrder == null || savedOrder.getId() == null) {
+            return;
+        }
+        int totalQuantity = orderItems.stream().mapToInt(OrderItem::getQuantity).sum();
+        double totalAmount = orderItems.stream()
+                .mapToDouble(item -> item.getPriceAtOrderTime() * item.getQuantity())
+                .sum();
+
+        OrderCompletedPayload payload = new OrderCompletedPayload(
+                savedOrder.getId(),
+                user.getId(),
+                user.getUserName(),
+                totalQuantity,
+                totalAmount,
+                Instant.now()
+        );
+
+        this.domainOutboxService.enqueue(
+                "ORDER",
+                String.valueOf(savedOrder.getId()),
+                EdaRoutingKeys.ORDER_COMPLETED_EVENT_TYPE,
+                EdaRoutingKeys.ORDER_COMPLETED_ROUTING_KEY,
+                null,
+                null,
+                payload
+        );
     }
 
     private void evictProductCaches(final List<OrderItem> orderItems) {
