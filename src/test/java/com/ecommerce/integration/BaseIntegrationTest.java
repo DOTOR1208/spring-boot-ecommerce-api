@@ -15,6 +15,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.containers.RabbitMQContainer;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
@@ -38,6 +39,7 @@ public abstract class BaseIntegrationTest {
     protected static final MySQLContainer<?> MYSQL_CONTAINER;
     protected static final GenericContainer<?> REDIS_AUTH_CONTAINER;
     protected static final GenericContainer<?> REDIS_CACHE_CONTAINER;
+    protected static final RabbitMQContainer RABBITMQ_CONTAINER;
 
     static {
         MYSQL_CONTAINER = new MySQLContainer<>("mysql:8.0.36")
@@ -55,6 +57,9 @@ public abstract class BaseIntegrationTest {
                 .withCommand("redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru")
                 .withExposedPorts(6379);
         REDIS_CACHE_CONTAINER.start();
+
+        RABBITMQ_CONTAINER = new RabbitMQContainer(DockerImageName.parse("rabbitmq:3.13-management-alpine"));
+        RABBITMQ_CONTAINER.start();
     }
 
     @DynamicPropertySource
@@ -71,6 +76,12 @@ public abstract class BaseIntegrationTest {
         registry.add("app.redis.auth.host", REDIS_AUTH_CONTAINER::getHost);
         registry.add("app.redis.auth.port", () -> REDIS_AUTH_CONTAINER.getMappedPort(6379));
         registry.add("app.auth.projection.startup-recovery.enabled", () -> "true");
+        registry.add("spring.rabbitmq.host", RABBITMQ_CONTAINER::getHost);
+        registry.add("spring.rabbitmq.port", RABBITMQ_CONTAINER::getAmqpPort);
+        registry.add("spring.rabbitmq.username", RABBITMQ_CONTAINER::getAdminUsername);
+        registry.add("spring.rabbitmq.password", RABBITMQ_CONTAINER::getAdminPassword);
+        registry.add("spring.rabbitmq.listener.simple.auto-startup", () -> "true");
+        registry.add("app.eda.consumer-retry-delay-ms", () -> "500");
     }
 
     @Autowired

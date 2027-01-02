@@ -71,6 +71,9 @@ class OrderServiceImplTest {
     @Mock
     private ProductCacheService productCacheService;
 
+    @Mock
+    private DomainOutboxService domainOutboxService;
+
     @InjectMocks
     private OrderServiceImpl orderService;
 
@@ -154,6 +157,15 @@ class OrderServiceImplTest {
         verify(cartItemRepository, times(1)).flush();
         verify(productCacheService, times(1)).evictProductStocks(List.of(100));
         verify(productCacheService, never()).evictProductMeta(100);
+        verify(domainOutboxService, times(1)).enqueue(
+                org.mockito.ArgumentMatchers.eq("ORDER"),
+                org.mockito.ArgumentMatchers.eq("50"),
+                org.mockito.ArgumentMatchers.eq("OrderCompletedEvent"),
+                org.mockito.ArgumentMatchers.eq("order.event.completed"),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.isNull(),
+                any()
+        );
     }
 
     @Test
